@@ -49,9 +49,10 @@ function clockOf(seconds: number): string {
 export function formatItem(item: BiliOutboxItem): string {
   const icon = item.kind === 'video' ? '🎬' : '📝'
   const meta = item.extra !== undefined && item.extra !== '' ? '（' + item.extra + '）' : ''
-  const lines = [icon + ' ' + item.subName + ' 更新了' + (item.kind === 'video' ? '视频' : '动态'), item.title + meta]
+  const title = item.title.trim()
+  const lines = [icon + ' ' + item.subName + ' 更新了' + (item.kind === 'video' ? '视频' : '动态'), title === '' ? '' : title + meta]
   if (item.url !== '') lines.push(item.url)
-  return lines.join('\n')
+  return lines.filter(line => line !== '').join('\n')
 }
 
 /** 把若干条更新拼成一条群消息（没有封面的兜底格式） */

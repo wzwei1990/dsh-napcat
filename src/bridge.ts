@@ -632,11 +632,7 @@ export class Bridge {
       if (fresh.length === 0) continue
       try {
         for (const item of fresh) {
-          const cover = item.coverUrl
-          if (cover !== undefined && cover !== '') {
-            await this.sendImageRemote(chat, cover)
-          }
-          await this.sendText(chat, formatItem(item as never))
+          await this.sendPushItem(chat, item)
         }
         await this.subStore.ack(fresh.map(item => item.id), 'napcat:' + key)
         this.opts.log('info', '订阅推送 ' + key + '：' + fresh.length + ' 条')
@@ -3555,23 +3551,44 @@ export class Bridge {
   }
 
   /** 发远端封面图（B 站图床带 Referer）；失败返回 false，由调用方退回纯文字 */
-  private async sendImageRemote(chat: ChatState, url: string): Promise<boolean> {
-    if (this.opts.config.dryRun) {
-      this.opts.log('info', '[dryRun] 本应发送封面: ' + chat.ref.key + ' ← ' + url)
-      return true
+  /** 一条订阅更新：图和文字放在同一条消息里；图片失败才退回纯文字。 */
+  private async sendPushItem(chat: ChatState, item: { coverUrl?: string }): Promise<void> {
+    const text = formatItem(item as never)
+    const cover = item.coverUrl
+    if (cover === undefined || cover === '') {
+      await this.sendText(chat, text)
+      return
     }
+    const segmentsOf = (file: string) => [
+      { type: 'image', data: { file } },
+      { type: 'text', data: { text } },
+    ]
+    let firstError = ''
     try {
-      const packed = await fetchToBase64Url(url, this.opts.config.outboundImageMaxBytes, {
+      const packed = await fetchToBase64Url(cover, this.opts.config.outboundImageMaxBytes, {
         Referer: 'https://www.bilibili.com/',
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36',
       })
-      const sent = await this.sendSegments(chat, [{ type: 'image', data: { file: packed.url } }])
-      if (sent) this.opts.log('info', '已发送订阅封面到 QQ: ' + chat.ref.key)
-      return sent
+      if (await this.sendSegments(chat, segmentsOf(packed.url))) {
+        this.opts.log('info', '已发送订阅（图+文字）: ' + chat.ref.key)
+        return
+      }
+      firstError = 'sendSegments 返回失败'
     } catch (error) {
-      this.opts.log('debug', '订阅封面发送失败（退回纯文字）: ' + describe(error))
-      return false
+      firstError = describe(error)
     }
+    // 兜底 1：让 NapCat 自己按 URL 拉图，和文字放同一条
+    try {
+      if (await this.sendSegments(chat, segmentsOf(cover))) {
+        this.opts.log('info', '已发送订阅（NapCat 直连图+文字）: ' + chat.ref.key)
+        return
+      }
+    } catch (error) {
+      firstError += '；NapCat 直连失败: ' + describe(error)
+    }
+    // 兜底 2：纯文字
+    this.opts.log('warn', '订阅图片发送失败，退回纯文字: ' + firstError)
+    await this.sendText(chat, text)
   }
 
   /** 统一的发送入口：重试 + 禁言探测；dryRun 时只记日志并返回成功。 */
@@ -3587,11 +3604,17 @@ export class Bridge {
     const attempts = 3
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       try {
-        await this.opts.conn.call('send_msg', {
+        const result = await this.opts.conn.call<{ status?: string; retcode?: number; message?: string; wording?: string }>('send_msg', {
           message_type: chat.ref.kind,
           ...(chat.ref.kind === 'group' ? { group_id: chat.ref.id } : { user_id: chat.ref.id }),
           message,
         })
+        // OneBot 失败会返回 status=failed / retcode!=0，而不是抛异常；
+        // 不校验就会把"图片发送失败"当成成功，接着发文字（订阅封面丢失的根因）。
+        const retcode = Number(result?.retcode ?? 0)
+        if (result?.status === 'failed' || retcode !== 0) {
+          throw new Error('send_msg 失败: retcode=' + String(retcode) + ' ' + (result?.wording ?? result?.message ?? ''))
+        }
         return true
       } catch (error) {
         const reason = describe(error)

@@ -135,10 +135,11 @@ export class BiliFeedProvider implements FeedProvider {
         items.push({
           id: dynamic.id,
           kind: 'dynamic',
-          title: dynamic.text === '' ? (dynamic.imageCount > 0 ? '发了一张图' : '发了一条动态') : dynamic.text.slice(0, 80),
+          // 只发正文摘要；没有正文就留空（formatItem 会省略标题行），
+          // 不再用"发了一张图（N 张图）"这种无意义占位。
+          title: dynamic.text.slice(0, 80),
           url: dynamic.url,
           pubdate: dynamic.pubdate,
-          ...(dynamic.imageCount > 0 ? { extra: dynamic.imageCount + ' 张图' } : {}),
           ...(Array.isArray(dynamic.images) && dynamic.images.length > 0
             ? { coverUrl: dynamic.images[0], images: dynamic.images.slice(0, 9) }
             : {}),
