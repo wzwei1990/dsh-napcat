@@ -1,5 +1,25 @@
 /** 插件配置（schemastery 校验，全部带默认值，Web UI 设置页可直接改）。 */
 import type Z from '@deepseek-ai/schemastery';
+/**
+ * 多客户端（主备）槽位：固定两个，设置页始终显示。
+ * 两个槽位各存一套连接参数；同一时刻只有 activeBackend 指向的那个在连。
+ */
+export declare const BACKEND_IDS: readonly ["napcat", "gocq"];
+export type BackendId = (typeof BACKEND_IDS)[number];
+/** 单个客户端（OneBot 后端）的连接参数。 */
+export interface BackendConfig {
+    /** 固定 id：napcat / gocq（给代码用，别改）。 */
+    id: string;
+    /** 显示名（设置页下拉里显示，默认 NapCat / qq-protocol）。 */
+    label: string;
+    mode: 'forward' | 'reverse';
+    url: string;
+    accessToken: string;
+    host: string;
+    port: number;
+    botQQ: string;
+    reconnectMaxAttempts: number;
+}
 export interface Config {
     /** 总开关：关掉后不连接 NapCat、也不处理任何消息。 */
     enabled: boolean;
@@ -15,6 +35,13 @@ export interface Config {
     port: number;
     /** 机器人自己的 QQ；留空则从 meta 事件自动学习。 */
     botQQ: string;
+    /**
+     * 多客户端（主备）：每项一套连接参数。固定含 napcat / gocq 两个槽位，
+     * 由 resolveConfig 补齐（旧配置会把顶层的 url/token 迁进 napcat 槽）。
+     */
+    backends: BackendConfig[];
+    /** 当前生效的客户端 id（必须是 backends 里的一项）。 */
+    activeBackend: string;
     /** 管理员 QQ（私聊、工具发送默认只对管理员开放）。 */
     adminUsers: string[];
     /** 危险操作策略：admin-only=仅管理员可发起；allow=谁都能发；off=不做词表拦截。 */
@@ -166,6 +193,7 @@ interface VolatileRef<T> {
 }
 /** 取活值：volatile 引用调 get()，普通值原样返回。 */
 export declare function readVolatile<T>(value: T | VolatileRef<T> | undefined): T | undefined;
-/** 用内置默认值补齐调用方配置（volatile 字段读出来是引用，需要 get()）。 */
+/** 取当前生效的客户端（找不到就退回第一个槽位，保证永远有值）。 */
+export declare function backendOf(config: Config, id?: string): BackendConfig;
 export declare function resolveConfig(input: Partial<Config> | undefined): Config;
 export {};

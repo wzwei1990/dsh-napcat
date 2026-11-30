@@ -12,6 +12,8 @@
 import type { ObEvent } from './types.js';
 export type LogLevel = 'debug' | 'info' | 'warn';
 export interface OneBotOptions {
+    /** 显示名（NapCat / qq-protocol），只用于日志，避免写死产品名。 */
+    label: string;
     mode: 'forward' | 'reverse';
     /** forward 目标地址。 */
     url: string;

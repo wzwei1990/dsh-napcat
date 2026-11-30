@@ -32,15 +32,17 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
       /** 设置页字段（与 src/config.ts 的 Config 一一对应）。 */
       const FIELDS = [
         // ── 分组标题（渲染时按 section 画分隔线）──
-        { section: '连接' },
-        { key: 'enabled', label: '启用 NapCat 连接（关掉后不连 NapCat、不处理消息）', kind: 'boolean' },
-        { key: 'mode', label: '连接方式', kind: 'select', options: [['forward', 'forward：插件连 NapCat'], ['reverse', 'reverse：NapCat 拨入']] },
-        { key: 'url', label: 'NapCat WebSocket 地址', kind: 'text', placeholder: 'ws://<napcat-host>:3001' },
-        { key: 'accessToken', label: 'Access Token', kind: 'password', placeholder: '与 NapCat 的 WebSocket 服务器一致' },
-        { key: 'host', label: 'reverse 监听地址', kind: 'text', placeholder: '0.0.0.0（NapCat 在别的机器上）' },
-        { key: 'port', label: 'reverse 监听端口', kind: 'number' },
-        { key: 'botQQ', label: '机器人 QQ（留空自动学习）', kind: 'text' },
-        { key: 'reconnectMaxAttempts', label: '重连上限（0=无限）', kind: 'number' },
+        { section: '客户端（主备切换）' },
+        { key: 'activeBackend', label: '当前客户端（切换后断开旧连接、连新的；两套参数各自保存）', kind: 'select', options: [['napcat', 'NapCat'], ['gocq', 'qq-protocol']] },
+        { key: 'enabled', label: '启用插件（关掉后两个客户端都不连、不处理任何消息）', kind: 'boolean' },
+        { section: '当前客户端参数' },
+        { key: 'mode', label: '连接方式（当前客户端）', kind: 'select', options: [['forward', 'forward：插件主动连它'], ['reverse', 'reverse：它拨进来']], backend: true },
+        { key: 'url', label: 'WebSocket 地址（当前客户端）', kind: 'text', placeholder: 'ws://127.0.0.1:6700', backend: true },
+        { key: 'accessToken', label: 'Access Token（当前客户端）', kind: 'password', placeholder: '与该客户端的 access-token 一致', backend: true },
+        { key: 'host', label: 'reverse 监听地址（仅 reverse 模式）', kind: 'text', placeholder: '0.0.0.0', backend: true },
+        { key: 'port', label: 'reverse 监听端口（仅 reverse；两个客户端不能同端口）', kind: 'number', backend: true },
+        { key: 'botQQ', label: '机器人 QQ（当前客户端的号；留空自动学习）', kind: 'text', backend: true },
+        { key: 'reconnectMaxAttempts', label: '重连上限（当前客户端，0=无限）', kind: 'number', backend: true },
         { section: '权限与安全' },
         { key: 'adminUsers', label: '管理员 QQ（逗号分隔）', kind: 'list' },
         { key: 'dangerPolicy', label: '危险操作策略（删除/删库/强推/格式化/清空记忆等）', kind: 'select', options: [['admin-only', 'admin-only：仅管理员可发起'], ['allow', 'allow：谁都能发'], ['off', 'off：不拦截']] },
@@ -217,6 +219,58 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
         { key: 'heartbeatMinutes', label: '运行心跳：每 N 分钟打一条状态摘要（默认 10，0=关闭）', kind: 'number' },
         { key: 'logLevel', label: '日志级别', kind: 'select', options: [['info', 'info'], ['debug', 'debug'], ['warn', 'warn']] },
       ]
+
+      // ── 多客户端（主备）读写辅助 ──────────────────────────────────────────
+      // 固定两个槽位（与 src/config.ts 的 BACKEND_IDS 一致）；没配过的那份用默认值占位，
+      // 这样下拉里始终能看到两个客户端，切过去填完地址就能用。
+      const BACKEND_IDS = ['napcat', 'gocq']
+      const BACKEND_BASE = {
+        napcat: { id: 'napcat', label: 'NapCat', mode: 'forward', url: '', accessToken: '', host: '127.0.0.1', port: 8643, botQQ: '', reconnectMaxAttempts: 0 },
+        gocq: { id: 'gocq', label: 'qq-protocol', mode: 'forward', url: '', accessToken: '', host: '127.0.0.1', port: 6700, botQQ: '', reconnectMaxAttempts: 0 },
+      }
+
+      function normalizeBackends(raw) {
+        const list = Array.isArray(raw) ? raw : []
+        return BACKEND_IDS.map((id) => {
+          const base = BACKEND_BASE[id]
+          const found = list.find((item) => item && item.id === id)
+          if (found === undefined) return Object.assign({}, base)
+          const label = typeof found.label === 'string' && found.label.trim() !== '' ? found.label : base.label
+          return Object.assign({}, base, found, { id, label })
+        })
+      }
+
+      function activeBackendId(draft) {
+        const id = typeof draft.activeBackend === 'string' ? draft.activeBackend : ''
+        return BACKEND_IDS.indexOf(id) >= 0 ? id : BACKEND_IDS[0]
+      }
+
+      function activeBackendOf(draft) {
+        const id = activeBackendId(draft)
+        return normalizeBackends(draft.backends).find((item) => item.id === id)
+      }
+
+      /** 读字段值：backend=true 的字段取「当前客户端」那一份。 */
+      function readField(draft, field) {
+        if (field.backend === true) return activeBackendOf(draft)[field.key]
+        return draft[field.key]
+      }
+
+      /** 写字段值：backend=true 的字段写回「当前客户端」那一份。 */
+      function writeField(draft, field, value) {
+        if (field.backend !== true) {
+          const nextDraft = Object.assign({}, draft)
+          nextDraft[field.key] = value
+          return nextDraft
+        }
+        const id = activeBackendId(draft)
+        const backends = normalizeBackends(draft.backends).map((item) => (
+          item.id === id ? Object.assign({}, item, { [field.key]: value }) : item
+        ))
+        const nextDraft = Object.assign({}, draft)
+        nextDraft.backends = backends
+        return nextDraft
+      }
 
       const NS = 'dsh-napcat'
       const style = {
@@ -471,6 +525,11 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
               return
             }
             const normalized = Object.assign({}, row.value || {})
+            normalized.backends = normalizeBackends(normalized.backends)
+            if (BACKEND_IDS.indexOf(normalized.activeBackend) < 0) {
+              const withUrl = normalized.backends.find((item) => item.url !== '')
+              normalized.activeBackend = withUrl === undefined ? BACKEND_IDS[0] : withUrl.id
+            }
             for (const field of FIELDS) {
               if (field.kind === 'list' && Array.isArray(normalized[field.key])) {
                 normalized[field.key] = normalized[field.key].join(', ')
@@ -500,10 +559,24 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
             const row = list.find((item) => item && item.ns === NS)
             const next = {}
             for (const field of FIELDS) {
+              if (field.backend === true) continue
               if (!Object.prototype.hasOwnProperty.call(draft, field.key)) continue
               // 数组字段在表单里是逗号分隔字符串，保存时再解析
               next[field.key] = field.kind === 'list' ? toList(draft[field.key]) : draft[field.key]
             }
+            // 多客户端：整份写回，并把当前客户端参数镜像到顶层旧字段（兼容旧读取方）
+            const activeId = activeBackendId(draft)
+            const backends = normalizeBackends(draft.backends)
+            const active = backends.find((item) => item.id === activeId)
+            next.backends = backends
+            next.activeBackend = activeId
+            next.mode = active.mode
+            next.url = active.url
+            next.accessToken = active.accessToken
+            next.host = active.host
+            next.port = active.port
+            next.botQQ = active.botQQ
+            next.reconnectMaxAttempts = active.reconnectMaxAttempts
             await unwrap(await remote.settings.update(NS, next, row ? row.revision : revision))
             setMessage({ ok: true, text: '已保存（写入 profile 的 cordis.patch.yml，插件会热重载）' })
             await load()
@@ -518,7 +591,7 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
           return react.createElement('div', { style: style.wrap },
             react.createElement('p', { style: style.hint }, '当前宿主没有暴露 settings Remote 域，无法在本页读写配置。可以手动在 profile 的 cordis.patch.yml 追加：'),
             react.createElement('pre', { style: style.hint },
-              '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    mode: forward\n    url: ws://<napcat-ip>:3001\n    accessToken: <token>\n    adminUsers: [\'<你的QQ>\']'))
+              '- id: ' + NS + '\n  name: ' + NS + '\n  config:\n    activeBackend: napcat\n    backends:\n      - { id: napcat, label: NapCat, mode: forward, url: \'ws://<napcat-ip>:3001\', accessToken: \'<token>\' }\n      - { id: gocq, label: qq-protocol, mode: forward, url: \'ws://127.0.0.1:6700\', accessToken: \'<token>\' }\n    adminUsers: [\'<你的QQ>\']'))
         }
 
         if (state.phase === 'missing') {
@@ -546,14 +619,10 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
               },
                 react.createElement('div', {
                   style: { fontWeight: 600, fontSize: '13px', color: 'var(--dsw-alias-label-secondary, #555)' },
-                }, field.section))
+                }, field.section.indexOf('客户端') === 0 ? field.section : field.section + '（两个客户端共用）'))
             }
-            return renderField(field, draft[field.key], (key, value) => {
-              setDraft((previous) => {
-                const nextDraft = Object.assign({}, previous)
-                nextDraft[key] = value
-                return nextDraft
-              })
+            return renderField(field, readField(draft, field), (key, value) => {
+              setDraft((previous) => writeField(previous, field, value))
             })
           }),
           react.createElement('div', { style: style.bar },

@@ -3,6 +3,28 @@
 import type Z from '@deepseek-ai/schemastery'
 import z from '@deepseek-ai/schemastery'
 
+/**
+ * 多客户端（主备）槽位：固定两个，设置页始终显示。
+ * 两个槽位各存一套连接参数；同一时刻只有 activeBackend 指向的那个在连。
+ */
+export const BACKEND_IDS = ['napcat', 'gocq'] as const
+export type BackendId = (typeof BACKEND_IDS)[number]
+
+/** 单个客户端（OneBot 后端）的连接参数。 */
+export interface BackendConfig {
+  /** 固定 id：napcat / gocq（给代码用，别改）。 */
+  id: string
+  /** 显示名（设置页下拉里显示，默认 NapCat / qq-protocol）。 */
+  label: string
+  mode: 'forward' | 'reverse'
+  url: string
+  accessToken: string
+  host: string
+  port: number
+  botQQ: string
+  reconnectMaxAttempts: number
+}
+
 export interface Config {
   /** 总开关：关掉后不连接 NapCat、也不处理任何消息。 */
   enabled: boolean
@@ -18,6 +40,13 @@ export interface Config {
   port: number
   /** 机器人自己的 QQ；留空则从 meta 事件自动学习。 */
   botQQ: string
+  /**
+   * 多客户端（主备）：每项一套连接参数。固定含 napcat / gocq 两个槽位，
+   * 由 resolveConfig 补齐（旧配置会把顶层的 url/token 迁进 napcat 槽）。
+   */
+  backends: BackendConfig[]
+  /** 当前生效的客户端 id（必须是 backends 里的一项）。 */
+  activeBackend: string
   /** 管理员 QQ（私聊、工具发送默认只对管理员开放）。 */
   adminUsers: string[]
   /** 危险操作策略：admin-only=仅管理员可发起；allow=谁都能发；off=不做词表拦截。 */
@@ -176,6 +205,20 @@ export const Config: Z<Config> = z.object({
     .description('reverse 模式监听端口').volatile(),
   botQQ: z.string().default('')
     .description('机器人自己的 QQ；留空则从事件里自动学习（影响 @ 门控与自消息过滤）').volatile(),
+  backends: z.array(z.object({
+    id: z.string().default(''),
+    label: z.string().default(''),
+    mode: z.union([z.const('forward'), z.const('reverse')]).default('forward'),
+    url: z.string().default(''),
+    accessToken: z.string().role('secret').default(''),
+    host: z.string().default('127.0.0.1'),
+    port: z.natural().default(8643),
+    botQQ: z.string().default(''),
+    reconnectMaxAttempts: z.natural().default(0),
+  })).default([])
+    .description('多客户端（主备）：每项一套连接参数；固定两个槽位 napcat / gocq，只有 activeBackend 指向的那个在连').volatile(),
+  activeBackend: z.string().default('')
+    .description('当前生效的客户端（napcat / gocq）；设置页切换后插件会重建连接').volatile(),
   adminUsers: z.array(z.string()).default([])
     .description('管理员 QQ 列表（私聊 + 主动发送工具默认只对管理员开放）').volatile(),
   dangerPolicy: z.union([z.const('admin-only'), z.const('allow'), z.const('off')]).default('admin-only')
@@ -316,6 +359,8 @@ export const Config: Z<Config> = z.object({
 
 /** 各字段的内置默认值（与 schema 的 default 保持一致，供 volatile 字段兜底）。 */
 export const DEFAULTS: Config = {
+  backends: [],
+  activeBackend: '',
   enabled: true,
   mode: 'forward',
   url: '',
@@ -425,11 +470,70 @@ export function readVolatile<T>(value: T | VolatileRef<T> | undefined): T | unde
 }
 
 /** 用内置默认值补齐调用方配置（volatile 字段读出来是引用，需要 get()）。 */
+/** 单个槽位的默认参数（没配过时用它，UI 里显示为空）。 */
+function slotDefault(id: string): BackendConfig {
+  return {
+    id,
+    label: id === 'napcat' ? 'NapCat' : id === 'gocq' ? 'qq-protocol' : id,
+    mode: 'forward',
+    url: '',
+    accessToken: '',
+    host: '127.0.0.1',
+    port: id === 'gocq' ? 6700 : 8643,
+    botQQ: '',
+    reconnectMaxAttempts: 0,
+  }
+}
+
+/**
+ * 把 backends 归一化成固定两个槽位（napcat / gocq），并做旧配置迁移：
+ * 以前只有顶层 url/accessToken/mode/host/port/botQQ —— 这些迁进 napcat 槽，
+ * gocq 槽为空，等着用户填（这样"之后切过去"不用先加一条）。
+ */
+function normalizeBackends(raw: unknown, legacy: Pick<Config, 'mode' | 'url' | 'accessToken' | 'host' | 'port' | 'botQQ' | 'reconnectMaxAttempts'>): BackendConfig[] {
+  const incoming = new Map<string, Partial<BackendConfig>>()
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (item === null || typeof item !== 'object') continue
+      const entry = item as Partial<BackendConfig>
+      const id = typeof entry.id === 'string' ? entry.id.trim() : ''
+      if (id !== '') incoming.set(id, entry)
+    }
+  }
+  // 旧配置迁移：一个槽位都没有、但顶层配了地址 → 装进 napcat
+  if (incoming.size === 0 && legacy.url.trim() !== '') {
+    incoming.set('napcat', { ...legacy, id: 'napcat', label: 'NapCat' })
+  }
+  return BACKEND_IDS.map((id) => {
+    const base = slotDefault(id)
+    const patch = incoming.get(id)
+    if (patch === undefined) return base
+    const merged: BackendConfig = { ...base, ...patch, id }
+    if (merged.label.trim() === '') merged.label = base.label
+    return merged
+  })
+}
+
+/** 取当前生效的客户端（找不到就退回第一个槽位，保证永远有值）。 */
+export function backendOf(config: Config, id?: string): BackendConfig {
+  const target = id ?? config.activeBackend
+  return config.backends.find(item => item.id === target) ?? config.backends[0] ?? slotDefault('napcat')
+}
+
 export function resolveConfig(input: Partial<Config> | undefined): Config {
   const merged: Config = { ...DEFAULTS }
   for (const key of Object.keys(DEFAULTS) as (keyof Config)[]) {
     const value = readVolatile(input?.[key] as unknown as Config[keyof Config])
     if (value !== undefined) (merged as unknown as Record<string, unknown>)[key] = value
+  }
+  // backends / activeBackend 要在其余字段之后再归一化（迁移要用到顶层旧值）
+  merged.backends = normalizeBackends(merged.backends, merged)
+  const wanted = typeof merged.activeBackend === 'string' ? merged.activeBackend.trim() : ''
+  if (!merged.backends.some(item => item.id === wanted)) {
+    const withUrl = merged.backends.find(item => item.url.trim() !== '')
+    merged.activeBackend = withUrl?.id ?? BACKEND_IDS[0]
+  } else {
+    merged.activeBackend = wanted
   }
   return merged
 }

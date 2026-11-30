@@ -19,6 +19,8 @@ import type { ObActionResponse, ObEvent } from './types.js'
 export type LogLevel = 'debug' | 'info' | 'warn'
 
 export interface OneBotOptions {
+  /** 显示名（NapCat / qq-protocol），只用于日志，避免写死产品名。 */
+  label: string
   mode: 'forward' | 'reverse'
   /** forward 目标地址。 */
   url: string
@@ -107,7 +109,7 @@ export class OneBotConnection {
   async call<T = unknown>(action: string, params: Record<string, unknown> = {}, timeoutMs = CALL_TIMEOUT_MS): Promise<T> {
     const socket = this.socket
     if (socket === undefined || socket.readyState !== WebSocket.OPEN) {
-      throw new Error('NapCat 未连接（检查 mode/url/token 与 NapCat 的 ws 是否在监听）')
+      throw new Error(this.opts.label + ' 未连接（检查 mode/url/token 与该客户端的 ws 是否在监听）')
     }
     const echo = randomUUID()
     const payload = JSON.stringify({ action, params, echo })
@@ -144,7 +146,7 @@ export class OneBotConnection {
     if (url === '') {
       if (!this.missingUrlWarned) {
         this.missingUrlWarned = true
-        this.opts.log('info', '未配置 NapCat 地址（url 为空），暂不连接；打开「设置 → 插件 → NapCat」填写地址和 Token 后会自动开始连接')
+        this.opts.log('info', '未配置 ' + this.opts.label + ' 的地址（url 为空），暂不连接；打开设置页填地址和 Token 后会自动开始连接')
       }
       return
     }
@@ -157,7 +159,7 @@ export class OneBotConnection {
     socket.on('open', () => {
       this.attempts = 0
       this.lastError = ''
-      this.opts.log('info', 'NapCat 已连接: ' + url)
+      this.opts.log('info', this.opts.label + ' 已连接: ' + url)
       this.wasConnected = true
       this.opts.onStatus(true)
       void this.learnSelfId()
@@ -184,13 +186,13 @@ export class OneBotConnection {
     const max = this.opts.reconnectMaxAttempts
     this.attempts += 1
     if (max > 0 && this.attempts > max) {
-      this.opts.log('warn', '连续 ' + this.attempts + ' 次连不上 NapCat，已放弃重连（reconnectMaxAttempts=' + max + '）；改配置后重启插件即可恢复')
+      this.opts.log('warn', '连续 ' + this.attempts + ' 次连不上 ' + this.opts.label + '，已放弃重连（reconnectMaxAttempts=' + max + '）；改配置后重启插件即可恢复')
       return
     }
     const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(this.attempts - 1, 5))
     const loud = this.attempts <= 3 || this.attempts % 10 === 0
     const reason = this.lastError === '' ? '' : '（' + this.lastError + '）'
-    const line = '连不上 NapCat' + reason + '，' + Math.round(delay / 1000) + 's 后重试（第 ' + this.attempts + ' 次）'
+    const line = '连不上 ' + this.opts.label + reason + '，' + Math.round(delay / 1000) + 's 后重试（第 ' + this.attempts + ' 次）'
     this.opts.log(loud ? 'warn' : 'debug', line)
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = undefined
@@ -202,7 +204,7 @@ export class OneBotConnection {
   // ── reverse ────────────────────────────────────────────────────────────────
 
   private startServer(): void {
-    this.opts.log('info', '反向 WS 监听 ws://' + this.opts.host + ':' + this.opts.port + '（NapCat 的「WebSocket 反向」拨进来）')
+    this.opts.log('info', '反向 WS 监听 ws://' + this.opts.host + ':' + this.opts.port + '（等 ' + this.opts.label + ' 拨进来）')
     const server = new WebSocketServer({ host: this.opts.host, port: this.opts.port })
     this.server = server
 
@@ -225,7 +227,7 @@ export class OneBotConnection {
         this.dropSocket()
       }
       this.socket = socket
-      this.opts.log('info', 'NapCat 反向 WS 已接入（来自 ' + (req.socket.remoteAddress ?? '?') + '）')
+      this.opts.log('info', this.opts.label + ' 反向 WS 已接入（来自 ' + (req.socket.remoteAddress ?? '?') + '）')
       this.opts.onStatus(true)
       void this.learnSelfId()
       socket.on('message', (data: RawData) => this.onMessage(data))
@@ -233,7 +235,7 @@ export class OneBotConnection {
         if (this.socket !== socket) return
         this.socket = undefined
         this.opts.onStatus(false)
-        this.opts.log('warn', 'NapCat 反向 WS 断开，等待重新接入')
+        this.opts.log('warn', this.opts.label + ' 反向 WS 断开，等待重新接入')
       })
       socket.on('error', (error: Error) => {
         this.opts.log('warn', '反向 WS 连接错误: ' + error.message)
@@ -293,7 +295,10 @@ export class OneBotConnection {
     if (this.selfId !== '') return
     try {
       const info = await this.call<{ user_id?: number | string }>('get_login_info', {}, 5_000)
-      if (info?.user_id !== undefined) this.selfId = String(info.user_id)
+      if (info?.user_id !== undefined) {
+        this.selfId = String(info.user_id)
+        this.opts.log('info', this.opts.label + ' self_id=' + this.selfId)
+      }
     } catch {
       // 有些实现不实现 get_login_info；靠 meta 事件兜底即可。
     }

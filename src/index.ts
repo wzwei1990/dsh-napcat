@@ -13,7 +13,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import { Bridge } from './bridge.js'
-import { Config, resolveConfig } from './config.js'
+import { Config, backendOf, resolveConfig } from './config.js'
 import type { Config as ConfigShape } from './config.js'
 import { OneBotConnection, type LogLevel } from './onebot.js'
 import { seedPersonaDir } from './persona.js'
@@ -47,18 +47,22 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
     log('debug', '收到事件但桥还没就绪: ' + String(event.post_type))
   }
 
+  // 多客户端（主备）：实际连接参数取自 activeBackend；切换时 reconfigure。
+  const activeAtStart = backendOf(config)
+  let activeLabel = activeAtStart.label
   const conn = new OneBotConnection({
-    mode: config.mode,
-    url: config.url,
-    host: config.host,
-    port: config.port,
-    accessToken: config.accessToken,
-    reconnectMaxAttempts: config.reconnectMaxAttempts,
+    label: activeAtStart.label,
+    mode: activeAtStart.mode,
+    url: activeAtStart.url,
+    host: activeAtStart.host,
+    port: activeAtStart.port,
+    accessToken: activeAtStart.accessToken,
+    reconnectMaxAttempts: activeAtStart.reconnectMaxAttempts,
     log,
     onEvent: event => onEvent(event),
     onStatus: connected => {
-      if (connected) log('info', 'NapCat 通道就绪')
-      else log('warn', 'NapCat 通道断开（会自动重连 / 反向模式等待接入）')
+      if (connected) log('info', activeLabel + ' 通道就绪')
+      else log('warn', activeLabel + ' 通道断开（会自动重连 / 反向模式等待接入）')
     },
   })
 
@@ -83,8 +87,8 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
     })
   }
 
-  if (config.mode === 'forward' && config.accessToken === '') {
-    log('warn', 'forward 模式下 accessToken 为空：NapCat 若配了 token，连接会被拒')
+  if (activeAtStart.mode === 'forward' && activeAtStart.accessToken === '') {
+    log('warn', 'forward 模式下 accessToken 为空：' + activeAtStart.label + ' 若配了 token，连接会被拒')
   }
 
   // 三张内置人物卡写成文件（只补缺失的，不覆盖你改过的）
@@ -202,15 +206,20 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
       const next = resolveConfig(rawConfig)
       if (JSON.stringify(next) === JSON.stringify(config)) return
       const wasEnabled = config.enabled
+      // 切换判定要在 Object.assign 之前取（后端对象会被整体替换）
+      const beforeBackend = backendOf(config)
+      const beforeJson = JSON.stringify(beforeBackend)
       Object.assign(config, next)
       bridge.invalidatePersona()
+      const afterBackend = backendOf(config)
+      activeLabel = afterBackend.label
       if (next.enabled !== wasEnabled) {
         if (next.enabled) {
-          log('info', '开关已打开：连接 NapCat')
+          log('info', '开关已打开：连接 ' + afterBackend.label)
           bridge.start()
           conn.start()
         } else {
-          log('info', '开关已关闭：断开 NapCat，停止处理消息')
+          log('info', '开关已关闭：断开 ' + afterBackend.label + '，停止处理消息')
           void bridge.stop()
           void conn.stop()
         }
@@ -220,14 +229,24 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
         log('info', '配置已更新，但插件处于禁用状态，保持断开')
         return
       }
-      log('info', '配置已更新（设置页保存），重建 NapCat 连接')
+      if (JSON.stringify(afterBackend) === beforeJson) {
+        log('info', '配置已更新（设置页保存），连接参数未变，无需重连')
+        return
+      }
+      if (afterBackend.id !== beforeBackend.id) {
+        log('info', '切换客户端：' + beforeBackend.label + ' → ' + afterBackend.label)
+      }
+      if (afterBackend.mode === 'forward' && afterBackend.url.trim() === '') {
+        log('warn', afterBackend.label + ' 没填地址（url 为空），切换后不会连接；填好地址再保存一次')
+      }
       conn.reconfigure({
-        mode: next.mode,
-        url: next.url,
-        host: next.host,
-        port: next.port,
-        accessToken: next.accessToken,
-        reconnectMaxAttempts: next.reconnectMaxAttempts,
+        label: afterBackend.label,
+        mode: afterBackend.mode,
+        url: afterBackend.url,
+        host: afterBackend.host,
+        port: afterBackend.port,
+        accessToken: afterBackend.accessToken,
+        reconnectMaxAttempts: afterBackend.reconnectMaxAttempts,
       })
     }),
   )
@@ -250,5 +269,5 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
   if (legacyWarmup !== undefined) {
     log('info', 'warmupHistory 已并入 recentLimit（预热目标=缓冲容量），配置里这一项可以删掉')
   }
-  log('info', 'dsh-napcat 已加载（mode=' + config.mode + (config.mode === 'forward' ? ', url=' + config.url : ', port=' + String(config.port)) + (config.enabled ? '' : '，但已禁用（enabled=false）') + '）')
+  log('info', 'dsh-napcat 已加载（客户端=' + activeAtStart.label + ', mode=' + activeAtStart.mode + (activeAtStart.mode === 'forward' ? ', url=' + activeAtStart.url : ', port=' + String(activeAtStart.port)) + (config.enabled ? '' : '，但已禁用（enabled=false）') + '）')
 }
