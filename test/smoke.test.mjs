@@ -1878,3 +1878,48 @@ test('抖音链接：分析失败时退回元数据，不抛错', async () => {
   assert.ok(block?.includes('【抖音视频】M'))
   assert.ok(!block?.includes('画面分镜'))
 })
+
+test('订阅轮询：UP 长期不更新，但刚检查过，不应误判停机', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { SubscriptionStore, pollSubscription } = await import('../lib/subscriptions.js')
+  const dir = await mkdtemp(join(tmpdir(), 'napcat-gap-'))
+  try {
+    const store = new SubscriptionStore({ dir })
+    await store.load()
+    const { subscription } = await store.upsert({ provider: 'bili', key: '1', name: 'UP', types: ['video'], groups: [], lastSeenPubdate: 100 })
+    const justChecked = { ...subscription, lastCheckedAt: Date.now() - 60 * 60_000 }
+    await store.update(justChecked)
+    const provider = {
+      latest: async () => [{ id: 'v1', kind: 'video', title: '新视频', url: 'https://x', pubdate: Math.floor(Date.now() / 1000) - 600 }],
+    }
+    const result = await pollSubscription(justChecked, { store, provider, intervalMinutes: 10 })
+    assert.equal(result.added, 1, '刚检查过应正常入队，而不是走停机跳过')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})
+
+test('订阅轮询：真正停机超过 24h 才跳过补推', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { SubscriptionStore, pollSubscription } = await import('../lib/subscriptions.js')
+  const dir = await mkdtemp(join(tmpdir(), 'napcat-gap2-'))
+  try {
+    const store = new SubscriptionStore({ dir })
+    await store.load()
+    const { subscription } = await store.upsert({ provider: 'bili', key: '1', name: 'UP', types: ['video'], groups: [], lastSeenPubdate: 100 })
+    const longAgo = { ...subscription, lastCheckedAt: Date.now() - 48 * 60 * 60_000 }
+    await store.update(longAgo)
+    const provider = { latest: async () => [{ id: 'v1', kind: 'video', title: '旧视频', url: 'https://x', pubdate: 200 }] }
+    const before = Date.now()
+    const result = await pollSubscription(longAgo, { store, provider, intervalMinutes: 10 })
+    assert.equal(result.added, 0)
+    assert.equal(result.subscription.lastSeenPubdate, 200)
+    assert.ok((result.subscription.lastCheckedAt ?? 0) >= before - 1000, '应记录本次检查时间')
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -52,6 +52,8 @@ export interface Subscription {
   /** 推送目标（群），空数组 = 只进队列不主动推送 */
   groups: string[]
   lastSeenPubdate: number
+  /** 上次真正检查的时间（毫秒）；停机判断用它，不能用 lastSeenPubdate（那是内容发布时间） */
+  lastCheckedAt?: number
   recentIds: string[]
   failures: number
   nextCheckAt: number
@@ -173,6 +175,7 @@ export class SubscriptionStore {
       types: input.types !== undefined && input.types.length > 0 ? [...new Set(input.types)] : ['video'],
       groups: [...new Set(input.groups ?? [])],
       lastSeenPubdate: input.lastSeenPubdate ?? 0,
+      lastCheckedAt: now,
       recentIds: [],
       failures: 0,
       nextCheckAt: now,
@@ -327,16 +330,21 @@ export async function pollSubscription(subscription: Subscription, options: Poll
     if (current.lastSeenPubdate === 0 && current.recentIds.length === 0) {
       const baseline = items.reduce((max, item) => Math.max(max, item.pubdate), 0)
       current.lastSeenPubdate = baseline
+      current.lastCheckedAt = now
       current.failures = 0
       current.nextCheckAt = now + options.intervalMinutes * 60_000
       await options.store.update(current)
       options.log?.('info', '订阅基线已建立 ' + current.name + '（' + String(items.length) + ' 条历史内容不推送）')
       return { subscription: current, added: 0 }
     }
-    // 停机超过 24h：只推进基线，不把这段时间的内容一次性补发
-    if (current.lastSeenPubdate > 0 && now - current.lastSeenPubdate * 1000 > BACKLOG_MAX_AGE_MS) {
+    // 停机超过 24h：只推进基线，不把这段时间的内容一次性补发。
+    // 判断依据是「上次检查时间」，不是 lastSeenPubdate（后者是内容发布时间，
+    // UP 长期不更新时它天然 >24h，用它判断会导致每次轮询都误报停机）。
+    const lastCheckMs = current.lastCheckedAt ?? (current.lastSeenPubdate > 0 ? current.lastSeenPubdate * 1000 : undefined)
+    if (lastCheckMs !== undefined && now - lastCheckMs > BACKLOG_MAX_AGE_MS) {
       const baseline = items.reduce((max, item) => Math.max(max, item.pubdate), current.lastSeenPubdate)
       current.lastSeenPubdate = baseline
+      current.lastCheckedAt = now
       current.failures = 0
       current.nextCheckAt = now + options.intervalMinutes * 60_000
       await options.store.update(current)
@@ -365,6 +373,7 @@ export async function pollSubscription(subscription: Subscription, options: Poll
     }
     const added = await options.store.push(fresh)
     current.lastSeenPubdate = newest
+    current.lastCheckedAt = now
     current.recentIds = [...fresh.map(item => item.id.split(':').slice(1).join(':')), ...current.recentIds].slice(0, 40)
     current.failures = 0
     // 加一点抖动，避免多个订阅同一分钟齐发
@@ -380,6 +389,7 @@ export async function pollSubscription(subscription: Subscription, options: Poll
     // 数据源报"风控"时，等它的冷却时间，别 5 分钟后又去撞（实测会一直 412）
     if (/412|风控|-352|-799|频繁/.test(message)) wait = Math.max(wait, 15)
     current.failures = failures
+    current.lastCheckedAt = now
     current.nextCheckAt = now + wait * 60_000
     await options.store.update(current)
     options.log?.('warn', '订阅检查失败 ' + current.name + '（' + String(failures) + ' 次，' + String(wait) + ' 分钟后重试）: ' + message)

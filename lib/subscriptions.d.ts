@@ -40,6 +40,8 @@ export interface Subscription {
     /** 推送目标（群），空数组 = 只进队列不主动推送 */
     groups: string[];
     lastSeenPubdate: number;
+    /** 上次真正检查的时间（毫秒）；停机判断用它，不能用 lastSeenPubdate（那是内容发布时间） */
+    lastCheckedAt?: number;
     recentIds: string[];
     failures: number;
     nextCheckAt: number;
