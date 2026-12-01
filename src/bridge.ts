@@ -252,6 +252,8 @@ export class Bridge {
     this.biliPushTimer = setInterval(() => { void this.subscriptionTick() }, 60_000)
     // B 站评论回复 → 管理员私聊（低频：默认两小时一次）
     this.replyTimer = setInterval(() => { void this.replyNotifyTick() }, 60_000)
+    // cookie 健康状态 → 管理员私聊（dsh-bili 一天查一次；这里每小时看一次状态切换）
+    this.cookieHealthTimer = setInterval(() => { void this.cookieHealthTick() }, 60_000)
     // 运行心跳：即使什么也没发生，也每 N 分钟打一条状态摘要
     this.stats.startedAt = Date.now()
     this.stats.lastHeartbeatAt = Date.now()
@@ -496,6 +498,10 @@ export class Bridge {
   private heartbeatTimer: ReturnType<typeof setInterval> | undefined
   private biliPushTimer: ReturnType<typeof setInterval> | undefined
   private replyTimer: ReturnType<typeof setInterval> | undefined
+  private cookieHealthTimer: ReturnType<typeof setInterval> | undefined
+  private cookieHealthLastAt = 0
+  /** 上一次看到的 cookie 健康状态（只在切换时提醒） */
+  private readonly cookieHealthSeen: { bili?: string; douyin?: string } = {}
   private replyTickAt = 0
   /** 上次推送检查时间（节流用） */
   private biliPushLastAt = 0
@@ -638,6 +644,54 @@ export class Bridge {
         this.opts.log('info', '订阅推送 ' + key + '：' + fresh.length + ' 条')
       } catch (error) {
         this.opts.log('warn', '订阅推送失败 ' + key + '（下次重试）: ' + describe(error))
+      }
+    }
+  }
+
+  /**
+   * cookie 健康通知：读 dshBili.cookieHealth()，只在 ok↔invalid 切换时私聊管理员。
+   * 每小时看一次状态；dsh-bili 自己按天检查，不产生额外网络请求。
+   */
+  private async cookieHealthTick(): Promise<void> {
+    if (this.stopped) return
+    const now = Date.now()
+    if (now - this.cookieHealthLastAt < 60 * 60_000) return
+    this.cookieHealthLastAt = now
+    const service = this.opts.ctx.get?.('dshBili') as unknown as {
+      cookieHealth?: () => { bili?: string; douyin?: string }
+    } | undefined
+    if (service === undefined || typeof service.cookieHealth !== 'function') return
+    let health: { bili?: string; douyin?: string }
+    try {
+      health = service.cookieHealth()
+    } catch (error) {
+      this.opts.log('debug', '读取 cookie 健康状态失败: ' + describe(error))
+      return
+    }
+    const admins = this.opts.config.adminUsers.filter(user => /^\d+$/.test(user))
+    if (admins.length === 0) return
+    const lines: string[] = []
+    for (const platform of ['bili', 'douyin'] as const) {
+      const state = health[platform]
+      const seen = this.cookieHealthSeen[platform]
+      if (state === 'invalid' && seen !== 'invalid') {
+        lines.push(platform === 'bili'
+          ? '【dsh-bili】B站 cookie 已失效，请在设置页更新 SESSDATA'
+          : '【dsh-bili】抖音 cookie 已失效，请更新 amagi 抖音 cookie')
+      }
+      if (state === 'ok' && seen === 'invalid') {
+        lines.push(platform === 'bili' ? '【dsh-bili】B站 cookie 已恢复' : '【dsh-bili】抖音 cookie 已恢复')
+      }
+      this.cookieHealthSeen[platform] = state
+    }
+    if (lines.length === 0) return
+    const text = lines.join('\n')
+    for (const user of admins) {
+      try {
+        await this.opts.conn.call('send_private_msg', { user_id: user, message: [{ type: 'text', data: { text } }] })
+        this.opts.log('info', 'cookie 健康提醒已私聊管理员 ' + user)
+      } catch (error) {
+        this.opts.log('warn', 'cookie 健康提醒发送失败（' + user + '）: ' + describe(error))
       }
     }
   }

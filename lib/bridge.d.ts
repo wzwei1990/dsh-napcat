@@ -177,6 +177,10 @@ export declare class Bridge {
     private heartbeatTimer;
     private biliPushTimer;
     private replyTimer;
+    private cookieHealthTimer;
+    private cookieHealthLastAt;
+    /** 上一次看到的 cookie 健康状态（只在切换时提醒） */
+    private readonly cookieHealthSeen;
     private replyTickAt;
     /** 上次推送检查时间（节流用） */
     private biliPushLastAt;
@@ -224,6 +228,11 @@ export declare class Bridge {
      * 没有任何 provider 时静默跳过（不提示装某个插件）。
      */
     private subscriptionTick;
+    /**
+     * cookie 健康通知：读 dshBili.cookieHealth()，只在 ok↔invalid 切换时私聊管理员。
+     * 每小时看一次状态；dsh-bili 自己按天检查，不产生额外网络请求。
+     */
+    private cookieHealthTick;
     /**
      * B 站评论回复通知（2026-11-05）：低频检查，**只发管理员私聊，不发群**。
      * 检查逻辑与工具 bili_reply_check 共用同一个游标（谁查过都不会重复报）。
