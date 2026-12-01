@@ -16,6 +16,7 @@ import { basename, isAbsolute, join, relative } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 
+import { collectCookieAlerts } from './cookiealert.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
  *   0.2.1-rc.x → (agentCtx, selection)
@@ -670,20 +671,9 @@ export class Bridge {
     }
     const admins = this.opts.config.adminUsers.filter(user => /^\d+$/.test(user))
     if (admins.length === 0) return
-    const lines: string[] = []
-    for (const platform of ['bili', 'douyin'] as const) {
-      const state = health[platform]
-      const seen = this.cookieHealthSeen[platform]
-      if (state === 'invalid' && seen !== 'invalid') {
-        lines.push(platform === 'bili'
-          ? '【dsh-bili】B站 cookie 已失效，请在设置页更新 SESSDATA'
-          : '【dsh-bili】抖音 cookie 已失效，请更新 amagi 抖音 cookie')
-      }
-      if (state === 'ok' && seen === 'invalid') {
-        lines.push(platform === 'bili' ? '【dsh-bili】B站 cookie 已恢复' : '【dsh-bili】抖音 cookie 已恢复')
-      }
-      this.cookieHealthSeen[platform] = state
-    }
+    const alerts = collectCookieAlerts(health, this.cookieHealthSeen)
+    Object.assign(this.cookieHealthSeen, alerts.seen)
+    const lines = alerts.lines
     if (lines.length === 0) return
     const text = lines.join('\n')
     for (const user of admins) {
