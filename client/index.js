@@ -231,14 +231,24 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
         gocq: { id: 'gocq', label: 'qq-protocol', mode: 'forward', url: '', accessToken: '', host: '127.0.0.1', port: 6700, botQQ: '', reconnectMaxAttempts: 0 },
       }
 
-      function normalizeBackends(raw) {
+      function normalizeBackends(raw, legacy) {
         const list = Array.isArray(raw) ? raw : []
         return BACKEND_IDS.map((id) => {
           const base = BACKEND_BASE[id]
           const found = list.find((item) => item && item.id === id)
-          if (found === undefined) return Object.assign({}, base)
-          const label = typeof found.label === 'string' && found.label.trim() !== '' ? found.label : base.label
-          return Object.assign({}, base, found, { id, label })
+          const merged = found === undefined ? Object.assign({}, base) : Object.assign({}, base, found, { id, label: (typeof found.label === 'string' && found.label.trim() !== '') ? found.label : base.label })
+          // 旧版只有顶层 url/token：多客户端页面第一次加载时迁进 napcat 槽
+          if (legacy !== undefined && id === 'napcat' && (merged.url === '' || merged.url === undefined)) {
+            if (typeof legacy.url === 'string' && legacy.url !== '') {
+              merged.url = legacy.url
+              merged.mode = legacy.mode || merged.mode
+              merged.host = legacy.host || merged.host
+              merged.port = legacy.port || merged.port
+              if ((merged.accessToken === '' || merged.accessToken === undefined) && typeof legacy.accessToken === 'string') merged.accessToken = legacy.accessToken
+              if ((merged.botQQ === '' || merged.botQQ === undefined) && typeof legacy.botQQ === 'string') merged.botQQ = legacy.botQQ
+            }
+          }
+          return merged
         })
       }
 
@@ -503,6 +513,7 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
         const ctx = props.ctx
         const [state, setState] = react.useState({ phase: 'loading' })
         const [draft, setDraft] = react.useState({})
+        const loadedTokens = react.useRef({})
         const [revision, setRevision] = react.useState(undefined)
         const [message, setMessage] = react.useState(undefined)
           const [writable, setWritable] = react.useState(true)
@@ -527,7 +538,8 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
               return
             }
             const normalized = Object.assign({}, row.value || {})
-            normalized.backends = normalizeBackends(normalized.backends)
+            normalized.backends = normalizeBackends(normalized.backends, normalized)
+            loadedTokens.current = Object.fromEntries(normalized.backends.map((item) => [item.id, item.accessToken]))
             if (BACKEND_IDS.indexOf(normalized.activeBackend) < 0) {
               const withUrl = normalized.backends.find((item) => item.url !== '')
               normalized.activeBackend = withUrl === undefined ? BACKEND_IDS[0] : withUrl.id
@@ -568,7 +580,13 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
             }
             // 多客户端：整份写回，并把当前客户端参数镜像到顶层旧字段（兼容旧读取方）
             const activeId = activeBackendId(draft)
-            const backends = normalizeBackends(draft.backends)
+            const backends = normalizeBackends(draft.backends, draft).map((item) => {
+              // 口令字段被清空但加载时本来有值：保留旧 token，避免"保存一次丢 token"
+              if ((item.accessToken === '' || item.accessToken === undefined) && loadedTokens.current[item.id]) {
+                return Object.assign({}, item, { accessToken: loadedTokens.current[item.id] })
+              }
+              return item
+            })
             const active = backends.find((item) => item.id === activeId)
             next.backends = backends
             next.activeBackend = activeId
