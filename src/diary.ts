@@ -54,3 +54,18 @@ export function parseDiaryPayload(text: string): DiaryPayload | undefined {
     return undefined
   }
 }
+
+/** 解析 "HH:MM"；非法输入回退 23:00。 */
+export function parseDiaryTime(text: string): { hour: number; minute: number } {
+  const match = /^\s*(\d{1,2})\s*[:：]\s*(\d{1,2})\s*$/.exec(text)
+  if (match === null) return { hour: 23, minute: 0 }
+  const hour = Math.min(23, Math.max(0, Number(match[1])))
+  const minute = Math.min(59, Math.max(0, Number(match[2])))
+  return { hour, minute }
+}
+
+/** 是否到了每日回顾时间（小时匹配且分钟 >= 目标分钟；一天只跑一次由调用方记录）。 */
+export function isDiaryDue(now: Date, time: string): boolean {
+  const { hour, minute } = parseDiaryTime(time)
+  return now.getHours() === hour && now.getMinutes() >= minute
+}

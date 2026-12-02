@@ -65,11 +65,7 @@ export function applyMoodEvent(mood: MoodState, event: MoodEvent, now = Date.now
     default:
       break
   }
-  // 缓慢回归基线（每次事件向 3/4 靠一步）
-  const drift = (value: number, base: number): number =>
-    value > base ? Math.max(base, value - 0.5) : Math.min(base, value + 0.5)
-  next.mood = Math.round(drift(next.mood, BASE_MOOD) * 10) / 10
-  next.energy = Math.round(drift(next.energy, BASE_ENERGY) * 10) / 10
+  // 不在事件当下抵消：被夸就是 +1，回归交给 load() 里的时间衰减
   next.reason = reasonOf(event)
   next.updatedAt = now
   return next
@@ -145,6 +141,15 @@ export class PersonaStateStore {
       }
     } catch {
       // 没有或坏了就用默认
+    }
+    // 时间衰减：离开基线越久，每小时向 3/4 靠 0.5（最多回基线）
+    const hours = Math.max(0, (now - mood.updatedAt) / 3_600_000)
+    if (hours >= 6) {
+      const steps = Math.min(6, Math.floor(hours / 6))
+      const drift = (value: number, base: number): number =>
+        value > base ? Math.max(base, value - 0.5 * steps) : Math.min(base, value + 0.5 * steps)
+      mood.mood = Math.round(drift(mood.mood, BASE_MOOD) * 10) / 10
+      mood.energy = Math.round(drift(mood.energy, BASE_ENERGY) * 10) / 10
     }
     let diaries: Array<{ date: string; text: string }> = []
     try {

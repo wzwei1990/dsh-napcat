@@ -18,7 +18,7 @@ import { installModelSelection } from '@deepseek-ai/dsh-agent'
 
 import { collectCookieAlerts } from './cookiealert.js'
 import { PersonaStateStore, eventOf, renderPersonaState } from './personastate.js'
-import { buildDiaryPrompt, parseDiaryPayload } from './diary.js'
+import { buildDiaryPrompt, isDiaryDue, parseDiaryPayload } from './diary.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
  *   0.2.1-rc.x → (agentCtx, selection)
@@ -1300,7 +1300,7 @@ export class Bridge {
     if (this.stopped || this.diaryRunning) return
     if (!this.opts.config.diaryReviewEnabled) return
     const now = new Date()
-    if (now.getHours() !== Math.min(23, Math.max(0, this.opts.config.diaryHour))) return
+    if (!isDiaryDue(now, this.opts.config.diaryTime)) return
     this.diaryRunning = true
     try {
       const today = this.localDate(now)

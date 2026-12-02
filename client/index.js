@@ -98,7 +98,7 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
         { key: 'archiveIdleMinutes', label: '群空闲多少分钟后起一轮独立归档（分钟）', kind: 'number' },
         { key: 'archiveEventDays', label: '事件类记忆保留天数（到期自动淡出）', kind: 'number' },
         { key: 'diaryReviewEnabled', label: '每日回顾：每天写日记/更新自我', kind: 'boolean' },
-        { key: 'diaryHour', label: '每日回顾时间（0-23 点，默认 23）', kind: 'number' },
+        { key: 'diaryTime', label: '每日回顾时间（HH:MM，默认 23:00）', kind: 'text', placeholder: '23:00' },
         { key: 'peopleLimit', label: '人物表上限（0=不限制）', kind: 'number' },
         { section: '主动发言' },
         { key: 'proactiveEnabled', label: '主动发言（伪人模式）：群里有话题时自己插话', kind: 'boolean' },

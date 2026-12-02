@@ -27,7 +27,7 @@ test('人格状态：按群/卡隔离，读写 self/日记/mood', async () => {
     const store = new PersonaStateStore({ root })
     await store.saveSelf('group:1', '大肥鱼', '我是一条鱼')
     await store.saveDiary('group:1', '大肥鱼', '2026-12-02', '今天群里很吵')
-    await store.saveMood('group:1', '大肥鱼', { mood: 4, energy: 3, reason: '被夸', updatedAt: 1 })
+    await store.saveMood('group:1', '大肥鱼', { mood: 4, energy: 3, reason: '被夸', updatedAt: Date.now() })
     const a = await store.load('group:1', '大肥鱼')
     const b = await store.load('group:1', '另一张卡')
     assert.equal(a.self, '我是一条鱼')
