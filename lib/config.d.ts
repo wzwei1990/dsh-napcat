@@ -181,6 +181,10 @@ export interface Config {
     archiveEvery: number;
     archiveIdleMinutes: number;
     archiveEventDays: number;
+    /** 每日回顾（写日记）开关 */
+    diaryReviewEnabled: boolean;
+    /** 每日回顾时间（0-23，默认 23） */
+    diaryHour: number;
     warmupImages: boolean;
     warmupImageLimit: number;
 }

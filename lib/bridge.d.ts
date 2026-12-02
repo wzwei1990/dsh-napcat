@@ -100,6 +100,7 @@ export declare class Bridge {
     private readonly opts;
     /** 群/私聊记忆（一群一目录 + mnemon 长期记忆）。 */
     private readonly mem;
+    private readonly pstate;
     /** 游戏 wiki 联动（查一次，按意图包装；失败静默） */
     private readonly gameWiki;
     /** B 站链接 → 「看过」上下文（弹幕高光 + 字幕节选） */
@@ -178,6 +179,10 @@ export declare class Bridge {
     private biliPushTimer;
     private replyTimer;
     private cookieHealthTimer;
+    private diaryTimer;
+    private diaryRunning;
+    private readonly diaryAttempted;
+    private readonly diaryAgents;
     private cookieHealthLastAt;
     /** 上一次看到的 cookie 健康状态（只在切换时提醒） */
     private readonly cookieHealthSeen;
@@ -276,6 +281,10 @@ export declare class Bridge {
     /** 攒够 archiveEvery 条就准备批次（真正执行由 archiveTick 起独立轮）。 */
     private maybePrepareArchive;
     /** 开一个独立会话专门做归档：不进 bySession，输出不会发到 QQ。 */
+    private localDate;
+    /** 每天 diaryHour 点：对当天有消息、且今天还没写日记的群跑一次轻量回顾。 */
+    private diaryTick;
+    private runDiaryReview;
     private openArchiveAgent;
     /** 跑一轮归档：模型只读素材、只输出 JSON（顺带把长期条目写进 mnemon）。 */
     private runArchiveTurn;
@@ -369,6 +378,23 @@ export declare class Bridge {
         preference: string[];
         traits: string[];
     }>;
+    /** 工具用：当前人格状态（self/mood/最近日记）。 */
+    personaState(chatKey: string): Promise<{
+        self: string;
+        mood: {
+            mood: number;
+            energy: number;
+            reason: string;
+        };
+        diaries: Array<{
+            date: string;
+            text: string;
+        }>;
+    }>;
+    /** 工具用：改写 self.md（受人物卡边界约束由模型自己把握）。 */
+    personaSetSelf(chatKey: string, text: string): Promise<void>;
+    /** 工具用：写一篇日记（缺省今天）。 */
+    personaWriteDiary(chatKey: string, text: string, date?: string): Promise<void>;
     /** 工具用：追加一条性格倾向。 */
     personaTrait(chatKey: string, text: string): Promise<string[]>;
     /** 工具用：当前人物卡（展示字段）。 */

@@ -51,6 +51,9 @@ export interface ToolDeps {
   personaTrait?: (chatKey: string, text: string) => Promise<string[]>
   /** 当前人物卡（只取展示用字段） */
   personaCard?: () => { name: string; personality: string; aliases?: string[] }
+  personaState?: (chatKey: string) => Promise<{ self: string; mood: { mood: number; energy: number; reason: string }; diaries: Array<{ date: string; text: string }> }>
+  personaSetSelf?: (chatKey: string, text: string) => Promise<void>
+  personaWriteDiary?: (chatKey: string, text: string, date?: string) => Promise<void>
   /** 可用人物卡列表（内置 + persona 目录） */
   personaCards?: () => string[]
   /** 会话 id → 当前 QQ 会话（省略 chat_id 时用） */
@@ -408,14 +411,15 @@ export function registerTools(
     name: 'napcat_persona',
     description: '查看本群的人物卡与最近的性格倾向，或追加一条性格倾向。action=list 看概况；action=traits 只看倾向；action=cards 列出可用人物卡；action=trait 追加（模型发现自己对某类话题有稳定反应时调用，每轮最多 1 条）。',
     parameters: {
-      action: { type: 'string', required: true, description: 'list / traits / trait' },
-      text: { type: 'string', description: 'action=trait 时要记的倾向（≤60 字）' },
+      action: { type: 'string', required: true, description: 'list / traits / trait / state / self / diary' },
+      text: { type: 'string', description: 'action=trait/self/diary 的文本' },
+      date: { type: 'string', description: 'action=diary 的日期 YYYY-MM-DD（缺省今天）' },
       chat_id: { type: 'string', description: '可选：private:<QQ> 或 group:<群号>（缺省=当前会话）' },
     },
     output: textOutput(),
     isConcurrencySafe: () => true,
     execute: async (args, exec) => {
-      const input = args as { action?: string; text?: string; chat_id?: string }
+      const input = args as { action?: string; text?: string; date?: string; chat_id?: string }
       const action = String(input.action ?? 'list')
       const target = resolveChat(input.chat_id, exec)
       const key = target.kind + ':' + target.id
@@ -425,6 +429,28 @@ export function registerTools(
       if (action === 'cards') {
         return '可用人物卡：' + (deps.personaCards === undefined ? '（未知）' : deps.personaCards().join(' / '))
           + '\n切换方式：设置页「用哪张人物卡」填名字（或放 ~/.dsh/dsh-napcat/persona/<名字>.json）。'
+      }
+      if (action === 'state') {
+        const state = await deps.personaState?.(key)
+        if (state === undefined) return '人格状态不可用'
+        const mood = state.mood.mood >= 4 ? '心情不错' : state.mood.mood <= 2 ? '有点不爽' : '心情一般'
+        const energy = state.mood.energy >= 4 ? '精力还行' : state.mood.energy <= 2 ? '有点累' : '精力一般'
+        const lines = ['状态：' + mood + '｜' + energy + (state.mood.reason === '' ? '' : '（' + state.mood.reason + '）')]
+        lines.push('自我：' + (state.self.trim() === '' ? '（还没写）' : state.self.trim()))
+        lines.push('最近日记：' + (state.diaries.length === 0 ? '（还没写）' : state.diaries.map((d: { date: string; text: string }) => d.date + ' ' + d.text).join(' / ')))
+        return lines.join('\n')
+      }
+      if (action === 'self') {
+        const text = String(input.text ?? '').trim()
+        if (text === '') return 'self 是空的'
+        await deps.personaSetSelf?.(key, text)
+        return '已更新自我（' + key + '）'
+      }
+      if (action === 'diary') {
+        const text = String(input.text ?? '').trim()
+        if (text === '') return '日记是空的'
+        await deps.personaWriteDiary?.(key, text, input.date)
+        return '已写日记（' + key + '）'
       }
       if (action === 'trait') {
         const text = String(input.text ?? '').trim()

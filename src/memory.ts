@@ -483,6 +483,28 @@ export class MemoryStore {
     }
   }
 
+  /** 某个时间点之后的最近消息（每日回顾用，不参与归档游标）。 */
+  async recentSince(chatKey: string, sinceMs: number, limit = 80): Promise<string[]> {
+    try {
+      const content = await readFile(join(this.dirFor(chatKey), RECENT_FILE), 'utf8')
+      const lines = content.split('\n').filter(part => part.trim() !== '')
+      const result: string[] = []
+      for (const line of lines) {
+        try {
+          const parsed = JSON.parse(line) as { t?: number; nick?: string; text?: string }
+          if (parsed.t !== undefined && parsed.t < sinceMs) continue
+          const clock = parsed.t === undefined ? '' : new Date(parsed.t).toTimeString().slice(0, 5) + ' '
+          result.push(clock + (parsed.nick ?? '?') + ': ' + (parsed.text ?? ''))
+        } catch {
+          // 坏行跳过
+        }
+      }
+      return result.slice(-limit)
+    } catch {
+      return []
+    }
+  }
+
   // ── 归档：把冷历史蒸馏成摘要 / 人物卡（三层记忆的"温层"）───────────────
 
   /** 扫描磁盘上遗留的待归档批次（进程重启后恢复用）。 */

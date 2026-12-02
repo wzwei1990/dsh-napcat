@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { applyMoodEvent, defaultMood, eventOf, PersonaStateStore, renderPersonaState } from '../lib/personastate.js'
+
+test('心情事件：@/夸/怼/深夜 识别', () => {
+  assert.equal(eventOf('@大肥鱼 在吗'), 'mention')
+  assert.equal(eventOf('大肥鱼今天好可爱'), 'praise')
+  assert.equal(eventOf('你也太菜了'), 'insult')
+  assert.equal(eventOf('夜深了', 2), 'late_night')
+  assert.equal(eventOf('中午吃啥', 12), 'normal')
+})
+
+test('心情事件：被夸涨心情、被怼掉心情', () => {
+  const base = defaultMood(1000)
+  assert.ok(applyMoodEvent(base, 'praise', 2000).mood >= base.mood)
+  assert.ok(applyMoodEvent(base, 'insult', 2000).mood <= base.mood)
+  assert.ok(applyMoodEvent(base, 'mention', 2000).energy >= base.energy)
+})
+
+test('人格状态：按群/卡隔离，读写 self/日记/mood', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-pstate-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    await store.saveSelf('group:1', '大肥鱼', '我是一条鱼')
+    await store.saveDiary('group:1', '大肥鱼', '2026-12-02', '今天群里很吵')
+    await store.saveMood('group:1', '大肥鱼', { mood: 4, energy: 3, reason: '被夸', updatedAt: 1 })
+    const a = await store.load('group:1', '大肥鱼')
+    const b = await store.load('group:1', '另一张卡')
+    assert.equal(a.self, '我是一条鱼')
+    assert.equal(a.diaries[0]?.text, '今天群里很吵')
+    assert.equal(a.mood.mood, 4)
+    assert.equal(b.self, '')
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('人格状态：渲染带状态/自我/日记并受长度限制', () => {
+  const text = renderPersonaState({ self: '我'.repeat(600), mood: defaultMood(), diaries: [{ date: '2026-12-02', text: '今天很吵' }] }, 200)
+  assert.ok(text.includes('你现在的状态'))
+  assert.ok(text.length <= 201)
+})

@@ -1923,3 +1923,23 @@ test('订阅轮询：真正停机超过 24h 才跳过补推', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('renderPersona：带群聊行为约束（短句/禁总结/允许接梗）', () => {
+  const text = renderPersona(parseCharacterCard(JSON.stringify({ name: '大肥鱼' })), {})
+  assert.ok(text.includes('群聊说话规则'))
+  assert.ok(text.includes('默认 1 句，最多 2 句'))
+  assert.ok(text.includes('禁止句式'))
+  assert.ok(text.includes('好家伙'))
+})
+
+test('parseCharacterCard：编辑器驼峰字段（mesExample/systemPrompt）不能丢', () => {
+  const card = parseCharacterCard(JSON.stringify({
+    name: '大肥鱼',
+    mesExample: '<START>\n群友：好累\n大肥鱼：躺',
+    systemPrompt: '先接梗',
+    postHistoryInstructions: '最多两句',
+  }))
+  assert.ok(card?.mesExample.includes('好累'), 'mesExample 应被读入')
+  assert.equal(card?.systemPrompt, '先接梗')
+  assert.equal(card?.postHistoryInstructions, '最多两句')
+})

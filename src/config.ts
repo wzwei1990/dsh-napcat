@@ -186,6 +186,10 @@ export interface Config {
   archiveEvery: number
   archiveIdleMinutes: number
   archiveEventDays: number
+  /** 每日回顾（写日记）开关 */
+  diaryReviewEnabled: boolean
+  /** 每日回顾时间（0-23，默认 23） */
+  diaryHour: number
   warmupImages: boolean
   warmupImageLimit: number
 }
@@ -350,6 +354,8 @@ export const Config: Z<Config> = z.object({
   injectRecent: z.natural().default(20).description('触发时注入最近多少条对话').volatile(),
   injectMaxChars: z.natural().default(4000).description('记忆注入总字符上限').volatile(),
   archiveEventDays: z.natural().default(45).description('事件类记忆保留多少天（到期自动淡出）').volatile(),
+  diaryReviewEnabled: z.boolean().default(true).description('每天定时写日记/更新自我').volatile(),
+  diaryHour: z.natural().default(23).description('每日回顾时间（0-23 点，默认 23）').volatile(),
   archiveIdleMinutes: z.natural().default(2).description('空闲这么久后起一轮独立归档（分钟）').volatile(),
   archiveEvery: z.natural().default(50).description('归档节奏：攒够这么多条消息就让模型蒸馏一次摘要/人物卡（0=关闭）').volatile(),
   warmupStaleMinutes: z.natural().default(10).description('预热新鲜度：缓冲最新一条超过这么多分钟也算过期，会重新拉历史').volatile(),
@@ -451,6 +457,8 @@ export const DEFAULTS: Config = {
   archiveEvery: 50,
   archiveIdleMinutes: 2,
   archiveEventDays: 45,
+  diaryReviewEnabled: true,
+  diaryHour: 23,
   warmupImages: true,
   warmupImageLimit: 30,
 }

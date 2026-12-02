@@ -17,6 +17,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import { installModelSelection } from '@deepseek-ai/dsh-agent'
 
 import { collectCookieAlerts } from './cookiealert.js'
+import { PersonaStateStore, eventOf, renderPersonaState } from './personastate.js'
+import { buildDiaryPrompt, parseDiaryPayload } from './diary.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
  *   0.2.1-rc.x → (agentCtx, selection)
@@ -168,6 +170,7 @@ export interface BridgeOptions {
 export class Bridge {
   /** 群/私聊记忆（一群一目录 + mnemon 长期记忆）。 */
   private readonly mem: MemoryStore
+  private readonly pstate: PersonaStateStore
   /** 游戏 wiki 联动（查一次，按意图包装；失败静默） */
   private readonly gameWiki: GameWiki
   /** B 站链接 → 「看过」上下文（弹幕高光 + 字幕节选） */
@@ -225,9 +228,11 @@ export class Bridge {
       log: opts.log,
     })
     this.douyinLink = new DouyinLink({ ctx: opts.ctx, enabled: true, log: opts.log })
+    const memoryRoot = normalizePath(join(normalizePath(opts.config.workspacePath) || process.cwd(), 'memory'))
+    this.pstate = new PersonaStateStore({ root: memoryRoot, log: opts.log })
     this.mem = new MemoryStore({
       ctx: opts.ctx,
-      root: normalizePath(join(normalizePath(opts.config.workspacePath) || process.cwd(), 'memory')),
+      root: memoryRoot,
       spacePrefix: opts.config.memorySpacePrefix,
       backend: opts.config.memoryBackend,
       autoCapture: opts.config.memoryAutoCapture,
@@ -255,6 +260,8 @@ export class Bridge {
     this.replyTimer = setInterval(() => { void this.replyNotifyTick() }, 60_000)
     // cookie 健康状态 → 管理员私聊（dsh-bili 一天查一次；这里每小时看一次状态切换）
     this.cookieHealthTimer = setInterval(() => { void this.cookieHealthTick() }, 60_000)
+    // 每日回顾：每分钟看一眼，到 diaryHour 且今天没写过就跑一次
+    this.diaryTimer = setInterval(() => { void this.diaryTick() }, 60_000)
     // 运行心跳：即使什么也没发生，也每 N 分钟打一条状态摘要
     this.stats.startedAt = Date.now()
     this.stats.lastHeartbeatAt = Date.now()
@@ -500,6 +507,10 @@ export class Bridge {
   private biliPushTimer: ReturnType<typeof setInterval> | undefined
   private replyTimer: ReturnType<typeof setInterval> | undefined
   private cookieHealthTimer: ReturnType<typeof setInterval> | undefined
+  private diaryTimer: ReturnType<typeof setInterval> | undefined
+  private diaryRunning = false
+  private readonly diaryAttempted = new Map<string, string>()
+  private readonly diaryAgents = new Map<string, { agent: Agent; dispose(): Promise<void> }>()
   private cookieHealthLastAt = 0
   /** 上一次看到的 cookie 健康状态（只在切换时提醒） */
   private readonly cookieHealthSeen: { bili?: string; douyin?: string } = {}
@@ -1038,6 +1049,13 @@ export class Bridge {
       const gameHint = await this.gameWiki.hintFor(recent.slice(-3).join('\n'), chat.ref.key)
       const biliHint = await this.biliLink.blockFor(recent.slice(-3).join('\n'))
       let douyinHint = await this.douyinLink.blockFor(recent.slice(-3).join('\n'), chat.ref.key)
+      let pstateBlock = ''
+      try {
+        const state = await this.pstate.load(chat.ref.key, this.currentPersonaCard().name)
+        pstateBlock = renderPersonaState(state)
+      } catch (error) {
+        this.opts.log('debug', '人格状态注入失败: ' + describe(error))
+      }
       if (douyinHint === undefined) {
         const recentDy = this.douyinLink.recentOf(chat.ref.key)
         if (recentDy !== undefined) {
@@ -1048,6 +1066,7 @@ export class Bridge {
       await this.dispatch(chat,
         (biliHint === undefined ? '' : biliHint + '\n\n')
         + (douyinHint === undefined ? '' : douyinHint + '\n\n')
+        + (pstateBlock === '' ? '' : pstateBlock + '\n\n')
         + (gameHint === undefined ? '' : gameHint + '\n\n')
         + (memoryBlock === '' ? '' : memoryBlock + '\n\n')
         + (await this.linkHintOf(recent))
@@ -1269,6 +1288,68 @@ export class Bridge {
   }
 
   /** 开一个独立会话专门做归档：不进 bySession，输出不会发到 QQ。 */
+  private localDate(now = new Date()): string {
+    const y = now.getFullYear()
+    const m = String(now.getMonth() + 1).padStart(2, '0')
+    const d = String(now.getDate()).padStart(2, '0')
+    return y + '-' + m + '-' + d
+  }
+
+  /** 每天 diaryHour 点：对当天有消息、且今天还没写日记的群跑一次轻量回顾。 */
+  private async diaryTick(): Promise<void> {
+    if (this.stopped || this.diaryRunning) return
+    if (!this.opts.config.diaryReviewEnabled) return
+    const now = new Date()
+    if (now.getHours() !== Math.min(23, Math.max(0, this.opts.config.diaryHour))) return
+    this.diaryRunning = true
+    try {
+      const today = this.localDate(now)
+      const since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+      for (const [key, chat] of this.chats) {
+        if (this.diaryAttempted.get(key) === today) continue
+        const rows = await this.mem.recentSince(key, since, 80)
+        if (rows.length < 3) continue
+        const card = this.currentPersonaCard()
+        if (await this.pstate.hasDiary(key, card.name, today)) {
+          this.diaryAttempted.set(key, today)
+          continue
+        }
+        this.diaryAttempted.set(key, today)
+        try {
+          await this.runDiaryReview(key, chat, rows, today, card.name)
+        } catch (error) {
+          this.opts.log('warn', '每日回顾失败 ' + key + ': ' + describe(error))
+        }
+      }
+    } finally {
+      this.diaryRunning = false
+    }
+  }
+
+  private async runDiaryReview(key: string, chat: ChatState, rows: readonly string[], today: string, cardName: string): Promise<void> {
+    const cwd = chat.cwd ?? await this.cwdFor(chat.ref).catch(() => process.cwd())
+    const handle = await this.openArchiveAgent(cwd, key, 'napcat-diary-')
+    if (handle === undefined) return
+    this.diaryAgents.set(key, handle)
+    const sessionId = String(handle.agent.session.id)
+    const state = await this.pstate.load(key, cardName)
+    const prompt = buildDiaryPrompt({ chatKey: key, cardName, today, self: state.self, lastDiaries: state.diaries, transcript: rows })
+    const text = await this.collectArchiveOutput(sessionId, async () => {
+      await handle.agent.followup(createUserMessage({
+        content: [{ type: 'text', text: prompt }],
+        source: { kind: 'plugin:dsh-napcat' },
+      }))
+    }, 120_000)
+    const payload = text.trim() === '' ? undefined : parseDiaryPayload(text)
+    if (payload === undefined) {
+      this.opts.log('warn', '每日回顾没产出合法 JSON ' + key + '，片段: ' + text.slice(0, 160).replace(/\s+/g, ' '))
+      return
+    }
+    if (payload.diary !== '') await this.pstate.saveDiary(key, cardName, today, payload.diary)
+    if (payload.self !== '') await this.pstate.saveSelf(key, cardName, payload.self)
+    this.opts.log('info', '每日回顾完成 ' + key + '（日记 ' + String(payload.diary.length) + ' 字' + (payload.self === '' ? '' : '，self 已更新') + '）')
+  }
+
   private async openArchiveAgent(cwd: string, sessionKey: string, prefix = 'napcat-archive-'): Promise<{ agent: Agent; dispose(): Promise<void> } | undefined> {
     const agents = (this.opts.ctx as HostContext).agents
     let sessionId = makeSessionId(prefix + sessionKey)
@@ -1824,6 +1905,14 @@ export class Bridge {
       }
     }
     // 这一轮本身就是图片/文件消息时，明确要求先看再回（否则模型容易只接文字）
+    // 人格状态：按消息打心情事件，并把 self/mood/最近日记注入本轮
+    let pstateBlock = ''
+    try {
+      await this.pstate.recordEvent(ref.key, this.currentPersonaCard().name, eventOf(textWithoutImageMarkers))
+      pstateBlock = renderPersonaState(await this.pstate.load(ref.key, this.currentPersonaCard().name))
+    } catch (error) {
+      this.opts.log('debug', '人格状态注入失败: ' + describe(error))
+    }
     const visualHint = media.notes.some(note => note.startsWith('[图片')) || media.notes.some(note => note.startsWith('[文件'))
       ? '[本轮消息主要是图片/文件] 先按上面的说明用 read_image 或读文件确认内容，再针对它回应；不要凭文字猜测画面。'
       : ''
@@ -1849,7 +1938,7 @@ export class Bridge {
       ? ''
       : '【群里刚发过抖音视频】' + recentDouyin.title + '（' + recentDouyin.url + '）\n'
         + '- 如果这几句在聊它，用你知道的（标题/作者）接话；需要画面或台词就调 douyin_parse 那个链接。\n'
-    const text = [biliHint ?? '', douyinHint ?? '', recentBiliHint, recentDouyinHint, gameHint ?? '', memoryBlock, visualHint, linkHint, textWithoutImageMarkers, ...media.notes].filter(part => part !== '').join('\n\n')
+    const text = [biliHint ?? '', douyinHint ?? '', recentBiliHint, recentDouyinHint, gameHint ?? '', memoryBlock, pstateBlock, visualHint, linkHint, textWithoutImageMarkers, ...media.notes].filter(part => part !== '').join('\n\n')
     if (text.trim() === '') {
       this.opts.log('debug', '空消息（无文本也没有可下载的媒体），跳过: ' + ref.key)
       return
@@ -2612,6 +2701,21 @@ export class Bridge {
   /** 工具用：本群关系摘要（含性格倾向）。 */
   async personaDigest(chatKey: string): Promise<{ summary?: string; people: string[]; style: string[]; glossary: string[]; preference: string[]; traits: string[] }> {
     return await this.mem.digest(chatKey)
+  }
+
+  /** 工具用：当前人格状态（self/mood/最近日记）。 */
+  async personaState(chatKey: string): Promise<{ self: string; mood: { mood: number; energy: number; reason: string }; diaries: Array<{ date: string; text: string }> }> {
+    return await this.pstate.load(chatKey, this.currentPersonaCard().name)
+  }
+
+  /** 工具用：改写 self.md（受人物卡边界约束由模型自己把握）。 */
+  async personaSetSelf(chatKey: string, text: string): Promise<void> {
+    await this.pstate.saveSelf(chatKey, this.currentPersonaCard().name, text)
+  }
+
+  /** 工具用：写一篇日记（缺省今天）。 */
+  async personaWriteDiary(chatKey: string, text: string, date?: string): Promise<void> {
+    await this.pstate.saveDiary(chatKey, this.currentPersonaCard().name, date ?? new Date().toISOString().slice(0, 10), text)
   }
 
   /** 工具用：追加一条性格倾向。 */

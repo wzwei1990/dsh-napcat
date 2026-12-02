@@ -1,0 +1,40 @@
+export interface MoodState {
+    mood: number;
+    energy: number;
+    reason: string;
+    updatedAt: number;
+}
+export interface PersonaState {
+    self: string;
+    mood: MoodState;
+    diaries: Array<{
+        date: string;
+        text: string;
+    }>;
+}
+export interface PersonaStateOptions {
+    root: string;
+    log?: (level: 'debug' | 'info' | 'warn', message: string) => void;
+}
+export type MoodEvent = 'mention' | 'praise' | 'insult' | 'late_night' | 'ignored' | 'normal';
+export declare function cardSlug(name: string): string;
+export declare function defaultMood(now?: number): MoodState;
+/** 把一次事件作用到心情上（纯函数，便于测试）。 */
+export declare function applyMoodEvent(mood: MoodState, event: MoodEvent, now?: number): MoodState;
+/** 从一条消息推断事件（纯规则，不调模型）。 */
+export declare function eventOf(text: string, hour?: number): MoodEvent;
+export declare function renderPersonaState(state: PersonaState, maxChars?: number): string;
+export declare class PersonaStateStore {
+    private readonly options;
+    constructor(options: PersonaStateOptions);
+    private dir;
+    private readText;
+    load(chatKey: string, card: string, now?: number): Promise<PersonaState>;
+    saveMood(chatKey: string, card: string, mood: MoodState): Promise<void>;
+    saveSelf(chatKey: string, card: string, text: string): Promise<void>;
+    saveDiary(chatKey: string, card: string, date: string, text: string): Promise<void>;
+    /** 今天是否已有日记。 */
+    hasDiary(chatKey: string, card: string, date: string): Promise<boolean>;
+    /** 记录一次事件并按节流持久化（同一会话 60 秒内只写一次）。 */
+    recordEvent(chatKey: string, card: string, event: MoodEvent, now?: number): Promise<MoodState>;
+}

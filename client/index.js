@@ -97,6 +97,8 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
         { key: 'archiveEvery', label: '归档节奏：攒够多少条消息蒸馏一次摘要/人物卡（0=关闭）', kind: 'number' },
         { key: 'archiveIdleMinutes', label: '群空闲多少分钟后起一轮独立归档（分钟）', kind: 'number' },
         { key: 'archiveEventDays', label: '事件类记忆保留天数（到期自动淡出）', kind: 'number' },
+        { key: 'diaryReviewEnabled', label: '每日回顾：每天写日记/更新自我', kind: 'boolean' },
+        { key: 'diaryHour', label: '每日回顾时间（0-23 点，默认 23）', kind: 'number' },
         { key: 'peopleLimit', label: '人物表上限（0=不限制）', kind: 'number' },
         { section: '主动发言' },
         { key: 'proactiveEnabled', label: '主动发言（伪人模式）：群里有话题时自己插话', kind: 'boolean' },

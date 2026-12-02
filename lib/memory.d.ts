@@ -94,6 +94,8 @@ export declare class MemoryStore {
     recentCount(chatKey: string): Promise<number>;
     /** 读最近 N 条，返回「昵称: 内容」行。 */
     readRecent(chatKey: string, limit?: number): Promise<string[]>;
+    /** 某个时间点之后的最近消息（每日回顾用，不参与归档游标）。 */
+    recentSince(chatKey: string, sinceMs: number, limit?: number): Promise<string[]>;
     /** 扫描磁盘上遗留的待归档批次（进程重启后恢复用）。 */
     listPendingArchives(): Promise<Array<{
         chatKey: string;

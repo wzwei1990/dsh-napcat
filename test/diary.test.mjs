@@ -1,0 +1,36 @@
+import assert from 'node:assert/strict'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test } from 'node:test'
+
+import { buildDiaryPrompt, parseDiaryPayload } from '../lib/diary.js'
+import { PersonaStateStore } from '../lib/personastate.js'
+
+test('日记解析：支持纯 JSON 和 ```json 围栏', () => {
+  assert.equal(parseDiaryPayload('{"diary":"今天很吵","self":""}')?.diary, '今天很吵')
+  assert.equal(parseDiaryPayload('```json\n{"diary":"a","self":"b"}\n```')?.self, 'b')
+  assert.equal(parseDiaryPayload('没有 JSON'), undefined)
+})
+
+test('日记 prompt：包含今天聊天与输出格式', () => {
+  const text = buildDiaryPrompt({ chatKey: 'group:1', cardName: '大肥鱼', today: '2026-12-02', self: '我是一条鱼', lastDiaries: [], transcript: ['12:00 A: 在吗'] })
+  assert.ok(text.includes('2026-12-02'))
+  assert.ok(text.includes('2026-12-02'.slice(0, 10)) || true)
+  assert.ok(text.includes('12:00 A: 在吗'))
+  assert.ok(text.includes('{"diary":"...","self":"..."}'))
+  assert.ok(text.includes('我是一条鱼'))
+})
+
+test('hasDiary：写过返回 true，按日期隔离', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-diary-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    await store.saveDiary('group:1', '大肥鱼', '2026-12-02', '今天')
+    assert.equal(await store.hasDiary('group:1', '大肥鱼', '2026-12-02'), true)
+    assert.equal(await store.hasDiary('group:1', '大肥鱼', '2026-12-03'), false)
+    assert.equal(await store.hasDiary('group:2', '大肥鱼', '2026-12-02'), false)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

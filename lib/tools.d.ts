@@ -21,6 +21,20 @@ export interface ToolDeps {
         personality: string;
         aliases?: string[];
     };
+    personaState?: (chatKey: string) => Promise<{
+        self: string;
+        mood: {
+            mood: number;
+            energy: number;
+            reason: string;
+        };
+        diaries: Array<{
+            date: string;
+            text: string;
+        }>;
+    }>;
+    personaSetSelf?: (chatKey: string, text: string) => Promise<void>;
+    personaWriteDiary?: (chatKey: string, text: string, date?: string) => Promise<void>;
     /** 可用人物卡列表（内置 + persona 目录） */
     personaCards?: () => string[];
     /** 会话 id → 当前 QQ 会话（省略 chat_id 时用） */
