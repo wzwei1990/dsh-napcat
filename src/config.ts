@@ -534,7 +534,12 @@ function normalizeBackends(raw: unknown, legacy: Pick<Config, 'mode' | 'url' | '
 /** 取当前生效的客户端（找不到就退回第一个槽位，保证永远有值）。 */
 export function backendOf(config: Config, id?: string): BackendConfig {
   const target = id ?? config.activeBackend
-  return config.backends.find(item => item.id === target) ?? config.backends[0] ?? slotDefault('napcat')
+  const backend = config.backends.find(item => item.id === target) ?? config.backends[0] ?? slotDefault('napcat')
+  // 设置页可能拿不到脱敏后的 secret：槽位 token 为空时用顶层 token 兜底
+  if (backend.accessToken.trim() === '' && config.accessToken.trim() !== '') {
+    return { ...backend, accessToken: config.accessToken }
+  }
+  return backend
 }
 
 export function resolveConfig(input: Partial<Config> | undefined): Config {

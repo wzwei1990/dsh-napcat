@@ -575,6 +575,9 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
             for (const field of FIELDS) {
               if (field.backend === true) continue
               if (!Object.prototype.hasOwnProperty.call(draft, field.key)) continue
+              // 口令字段为空不提交：settings.describe 会把 secret 脱敏成空，
+              // 提交空值会把 profile 里原有的 token 覆盖掉。
+              if (field.kind === 'password' && String(draft[field.key] ?? '') === '') continue
               // 数组字段在表单里是逗号分隔字符串，保存时再解析
               next[field.key] = field.kind === 'list' ? toList(draft[field.key]) : draft[field.key]
             }
@@ -592,7 +595,8 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
             next.activeBackend = activeId
             next.mode = active.mode
             next.url = active.url
-            next.accessToken = active.accessToken
+            // 口令为空时不要镜像（保住 profile 里原有的顶层 token）
+            if (active.accessToken !== '') next.accessToken = active.accessToken
             next.host = active.host
             next.port = active.port
             next.botQQ = active.botQQ

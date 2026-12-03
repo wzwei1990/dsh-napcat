@@ -79,3 +79,21 @@ test('已配置的 napcat 槽不被顶层旧值覆盖', () => {
   assert.equal(backendOf(c, 'napcat').url, 'ws://a:3001')
   assert.equal(backendOf(c, 'napcat').accessToken, 'ta')
 })
+
+test('槽位 token 为空时回退顶层 token（设置页脱敏场景）', () => {
+  const c = resolveConfig({
+    accessToken: 'top-token',
+    activeBackend: 'napcat',
+    backends: [{ id: 'napcat', label: 'NapCat', mode: 'forward', url: 'ws://127.0.0.1:6700', accessToken: '', host: '127.0.0.1', port: 6700, botQQ: '', reconnectMaxAttempts: 0 }],
+  })
+  assert.equal(backendOf(c).accessToken, 'top-token')
+})
+
+test('槽位自己有 token 时优先用自己的', () => {
+  const c = resolveConfig({
+    accessToken: 'top-token',
+    activeBackend: 'napcat',
+    backends: [{ id: 'napcat', label: 'NapCat', mode: 'forward', url: 'ws://x', accessToken: 'own-token', host: '127.0.0.1', port: 6700, botQQ: '', reconnectMaxAttempts: 0 }],
+  })
+  assert.equal(backendOf(c).accessToken, 'own-token')
+})
