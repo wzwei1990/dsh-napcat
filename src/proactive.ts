@@ -285,6 +285,8 @@ export function decide(input: {
   heat?: HeatScore
   random?: () => number
   quietRanges?: ReadonlyArray<[number, number]>
+  /** 人格状态：心情/精力影响主动意愿（不影响内容） */
+  mood?: { mood: number; energy: number }
 }): Decision {
   const { now, options, state } = input
   const random = input.random ?? Math.random
@@ -298,7 +300,11 @@ export function decide(input: {
   const scaling = options.heatScaling !== false && input.heat !== undefined
   const tier = scaling ? tierParamsOf(input.heat!.tier) : undefined
   // 防刷屏底线：配置里的冷却分钟数是最小间隔的下限，档位只能更保守（例如热聊档 3 分钟 → 取 max(3, 配置 5) = 5）
-  const cooldownMinutes = Math.max(tier?.cooldownMinutes ?? 0, options.cooldownMinutes)
+  // 心情/精力修正意愿：累的时候更少开口、冷却更长；心情好时略活跃（有上限）
+  const mood = input.mood
+  const rateFactor = mood === undefined ? 1 : mood.energy <= 2 ? 0.6 : mood.mood >= 4 ? 1.2 : mood.mood <= 2 ? 0.8 : 1
+  const cooldownExtra = mood === undefined ? 0 : mood.energy <= 2 ? 5 : 0
+  const cooldownMinutes = Math.max(tier?.cooldownMinutes ?? 0, options.cooldownMinutes) + cooldownExtra
   const capPerHour = tier?.capPerHour ?? maxPerHourOf(options)
 
   // 冷却门：默认闭嘴（防刷屏）。但"突然爆话题"时允许提前插一次，
@@ -349,7 +355,7 @@ export function decide(input: {
   if (baseRate <= 0) return { send: false, reason: 'rate-zero' }
   // 没开热量自适应时保留旧的"聊得越热闹机会越多"（1~3 倍）
   const boost = scaling ? 1 : Math.min(3, Math.max(1, 1 + input.recentOthers / 8))
-  const effectiveRate = baseRate * boost * skipBackoffFactor(state.skipStreak)
+  const effectiveRate = baseRate * boost * skipBackoffFactor(state.skipStreak) * rateFactor
   const probability = poissonHit(effectiveRate, elapsed)
   const diag = { effectiveRate, effectiveCooldown: cooldownMinutes }
   return random() < probability ? { send: true, reason: 'poisson', ...diag } : { send: false, reason: 'poisson-miss', ...diag }

@@ -1943,3 +1943,30 @@ test('parseCharacterCard：编辑器驼峰字段（mesExample/systemPrompt）不
   assert.equal(card?.systemPrompt, '先接梗')
   assert.equal(card?.postHistoryInstructions, '最多两句')
 })
+
+test('主动发言：精力低时降低意愿、延长冷却', async () => {
+  const { decide } = await import('../lib/proactive.js')
+  const now = 1_000_000_000
+  const base = {
+    now,
+    minuteOfDay: 12 * 60,
+    options: { enabled: true, ratePerHour: 3, cooldownMinutes: 10, quietHours: '', hotMessages: 1, freshSeconds: 300, heatScaling: false },
+    state: { lastConsiderAt: now - 60_000, lastSpokeAt: 0, sentAt: [], skipStreak: 0 },
+    recentOthers: 6,
+    lastMessageAt: now - 10_000,
+    random: () => 0.99,
+  }
+  const normal = decide(base)
+  const tired = decide({ ...base, mood: { mood: 3, energy: 1 } })
+  assert.ok(tired.effectiveRate < normal.effectiveRate, '精力低应降低有效速率')
+  assert.ok(tired.effectiveCooldown > normal.effectiveCooldown, '精力低应延长冷却')
+})
+
+test('主动发言：精力低时冷却内更早被挡住', async () => {
+  const { decide } = await import('../lib/proactive.js')
+  const now = 1_000_000_000
+  const state = { lastConsiderAt: now - 60_000, lastSpokeAt: now - 11 * 60_000, sentAt: [], skipStreak: 0 }
+  const options = { enabled: true, ratePerHour: 3, cooldownMinutes: 10, quietHours: '', hotMessages: 1, freshSeconds: 300, heatScaling: false }
+  const result = decide({ now, minuteOfDay: 720, options, state, recentOthers: 6, lastMessageAt: now - 10_000, mood: { mood: 3, energy: 1 } })
+  assert.equal(result.reason, 'cooldown')
+})

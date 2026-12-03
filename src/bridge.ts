@@ -510,6 +510,9 @@ export class Bridge {
   private diaryTimer: ReturnType<typeof setInterval> | undefined
   private diaryRunning = false
   private readonly diaryAttempted = new Map<string, string>()
+  /** 每天/每种跳过原因只提示一次，避免整点内每分钟刷屏 */
+  private readonly diaryNoted = new Map<string, string>()
+  private diaryDueNotedDate = ''
   private readonly diaryAgents = new Map<string, { agent: Agent; dispose(): Promise<void> }>()
   private cookieHealthLastAt = 0
   /** 上一次看到的 cookie 健康状态（只在切换时提醒） */
@@ -923,6 +926,13 @@ export class Bridge {
       lowMax: cfg.proactiveHeatLowMax,
       hotMin: cfg.proactiveHeatHotMin,
     })
+    let proactiveMood: { mood: number; energy: number } | undefined
+    try {
+      const st = await this.pstate.load(ref.key, this.currentPersonaCard().name)
+      proactiveMood = { mood: st.mood.mood, energy: st.mood.energy }
+    } catch {
+      proactiveMood = undefined
+    }
     const decision = decide({
       now,
       minuteOfDay: local.getHours() * 60 + local.getMinutes(),
@@ -933,6 +943,7 @@ export class Bridge {
       recentHot: (this.chatter.get(ref.key) ?? []).filter(at => now - at < HOT_WINDOW_MS).length,
       heat,
       quietRanges: parseQuietHours(cfg.proactiveQuietHours),
+      ...(proactiveMood === undefined ? {} : { mood: proactiveMood }),
     })
     // 评估记账：心跳里能看到"到底有没有在跑、最后一次为什么没发"
     this.stats.proactiveEvalCount += 1
@@ -1305,22 +1316,46 @@ export class Bridge {
     try {
       const today = this.localDate(now)
       const since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+      if (this.diaryDueNotedDate !== today) {
+        this.diaryDueNotedDate = today
+        this.opts.log('info', '每日回顾到点（' + this.opts.config.diaryTime + '），开始检查 ' + String(this.chats.size) + ' 个会话')
+      }
+      const noteSkip = (key: string, reason: string, message: string): void => {
+        const seen = this.diaryNoted.get(key)
+        if (seen === today + '|' + reason) return
+        this.diaryNoted.set(key, today + '|' + reason)
+        this.opts.log('info', message)
+      }
+      if (this.chats.size === 0) {
+        noteSkip('_global', 'no-chat', '每日回顾：当前没有活跃会话，跳过（等群里有人说话后会重新评估）')
+        return
+      }
+      let reviewed = 0
+      let skipped = 0
       for (const [key, chat] of this.chats) {
         if (this.diaryAttempted.get(key) === today) continue
         const rows = await this.mem.recentSince(key, since, 80)
-        if (rows.length < 3) continue
+        if (rows.length < 3) {
+          skipped += 1
+          noteSkip(key, 'few-msgs', '每日回顾跳过 ' + key + '：今天仅 ' + String(rows.length) + ' 条消息（需 >=3）')
+          continue
+        }
         const card = this.currentPersonaCard()
         if (await this.pstate.hasDiary(key, card.name, today)) {
           this.diaryAttempted.set(key, today)
+          skipped += 1
+          noteSkip(key, 'has-diary', '每日回顾跳过 ' + key + '：今天已经写过日记')
           continue
         }
         this.diaryAttempted.set(key, today)
         try {
           await this.runDiaryReview(key, chat, rows, today, card.name)
+          reviewed += 1
         } catch (error) {
           this.opts.log('warn', '每日回顾失败 ' + key + ': ' + describe(error))
         }
       }
+      this.opts.log('info', '每日回顾检查完成：生成 ' + String(reviewed) + ' 篇，跳过 ' + String(skipped) + ' 个会话')
     } finally {
       this.diaryRunning = false
     }
@@ -1347,6 +1382,7 @@ export class Bridge {
     }
     if (payload.diary !== '') await this.pstate.saveDiary(key, cardName, today, payload.diary)
     if (payload.self !== '') await this.pstate.saveSelf(key, cardName, payload.self)
+    if (payload.topics.length > 0) await this.pstate.saveTopics(key, cardName, payload.topics)
     this.opts.log('info', '每日回顾完成 ' + key + '（日记 ' + String(payload.diary.length) + ' 字' + (payload.self === '' ? '' : '，self 已更新') + '）')
   }
 

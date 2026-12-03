@@ -20,6 +20,8 @@ export interface PersonaState {
   self: string
   mood: MoodState
   diaries: Array<{ date: string; text: string }>
+  /** 日记里留下的「明天想聊/想问他」话题 */
+  topics: string[]
 }
 
 export interface PersonaStateOptions {
@@ -108,6 +110,10 @@ export function renderPersonaState(state: PersonaState, maxChars = 800): string 
   if (diaries.length > 0) {
     blocks.push('【最近的日记】\n' + diaries.map(item => item.date.slice(5) + '：' + item.text.slice(0, 120)).join('\n'))
   }
+  const topics = state.topics ?? []
+  if (topics.length > 0) {
+    blocks.push('【你这两天想聊的】' + topics.slice(0, 3).join('；'))
+  }
   const text = blocks.join('\n')
   return text.length > maxChars ? text.slice(0, maxChars) + '…' : text
 }
@@ -151,6 +157,13 @@ export class PersonaStateStore {
       mood.mood = Math.round(drift(mood.mood, BASE_MOOD) * 10) / 10
       mood.energy = Math.round(drift(mood.energy, BASE_ENERGY) * 10) / 10
     }
+    let topics: string[] = []
+    try {
+      const raw = JSON.parse(await this.readText(join(dir, 'topics.json'))) as unknown
+      if (Array.isArray(raw)) topics = raw.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).slice(0, 3)
+    } catch {
+      topics = []
+    }
     let diaries: Array<{ date: string; text: string }> = []
     try {
       const files = (await readdir(join(dir, 'diary'))).filter(name => name.endsWith('.md')).sort().reverse().slice(0, 2)
@@ -158,7 +171,7 @@ export class PersonaStateStore {
     } catch {
       diaries = []
     }
-    return { self, mood, diaries }
+    return { self, mood, diaries, topics }
   }
 
   async saveMood(chatKey: string, card: string, mood: MoodState): Promise<void> {
@@ -180,6 +193,13 @@ export class PersonaStateStore {
     await mkdir(dir, { recursive: true })
     const safe = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : new Date().toISOString().slice(0, 10)
     await writeFile(join(dir, safe + '.md'), text.trim().slice(0, 600) + '\n', 'utf8')
+  }
+
+  async saveTopics(chatKey: string, card: string, topics: readonly string[]): Promise<void> {
+    const dir = this.dir(chatKey, card)
+    await mkdir(dir, { recursive: true })
+    const clean = topics.map(x => x.trim()).filter(x => x !== '').slice(0, 3)
+    await writeFile(join(dir, 'topics.json'), JSON.stringify(clean), 'utf8')
   }
 
   /** 今天是否已有日记。 */

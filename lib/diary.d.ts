@@ -14,6 +14,7 @@ export declare function buildDiaryPrompt(input: DiaryPromptInput): string;
 export interface DiaryPayload {
     diary: string;
     self: string;
+    topics: string[];
 }
 /** 解析模型输出（容忍 ```json 围栏和多余文字）。 */
 export declare function parseDiaryPayload(text: string): DiaryPayload | undefined;

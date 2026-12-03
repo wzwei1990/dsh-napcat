@@ -18,7 +18,7 @@ test('日记 prompt：包含今天聊天与输出格式', () => {
   assert.ok(text.includes('2026-12-02'))
   assert.ok(text.includes('2026-12-02'.slice(0, 10)) || true)
   assert.ok(text.includes('12:00 A: 在吗'))
-  assert.ok(text.includes('{"diary":"...","self":"..."}'))
+  assert.ok(text.includes('"topics"'))
   assert.ok(text.includes('我是一条鱼'))
 })
 

@@ -44,3 +44,19 @@ test('人格状态：渲染带状态/自我/日记并受长度限制', () => {
   assert.ok(text.includes('你现在的状态'))
   assert.ok(text.length <= 201)
 })
+
+test('日记 topics：解析、保存、注入', async () => {
+  const { parseDiaryPayload } = await import('../lib/diary.js')
+  const parsed = parseDiaryPayload('{"diary":"a","self":"","topics":["问他新游戏","约他打本",""]}')
+  assert.deepEqual(parsed.topics, ['问他新游戏', '约他打本'])
+  const root = await mkdtemp(join(tmpdir(), 'napcat-topics-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    await store.saveTopics('group:1', '大肥鱼', ['问他新游戏', '约他打本'])
+    const state = await store.load('group:1', '大肥鱼')
+    assert.deepEqual(state.topics, ['问他新游戏', '约他打本'])
+    assert.ok(renderPersonaState(state).includes('你这两天想聊的'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

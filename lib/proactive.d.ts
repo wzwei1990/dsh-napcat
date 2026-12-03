@@ -157,4 +157,9 @@ export declare function decide(input: {
     heat?: HeatScore;
     random?: () => number;
     quietRanges?: ReadonlyArray<[number, number]>;
+    /** 人格状态：心情/精力影响主动意愿（不影响内容） */
+    mood?: {
+        mood: number;
+        energy: number;
+    };
 }): Decision;
