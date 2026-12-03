@@ -184,7 +184,8 @@ export declare class Bridge {
     private readonly diaryAttempted;
     /** 每天/每种跳过原因只提示一次，避免整点内每分钟刷屏 */
     private readonly diaryNoted;
-    private diaryDueNotedDate;
+    /** 记录「这个日期 + 这个 diaryTime」已提示过；改时间后会重新提示一次 */
+    private diaryDueNotedKey;
     private readonly diaryAgents;
     private cookieHealthLastAt;
     /** 上一次看到的 cookie 健康状态（只在切换时提醒） */

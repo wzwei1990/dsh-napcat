@@ -512,7 +512,8 @@ export class Bridge {
   private readonly diaryAttempted = new Map<string, string>()
   /** 每天/每种跳过原因只提示一次，避免整点内每分钟刷屏 */
   private readonly diaryNoted = new Map<string, string>()
-  private diaryDueNotedDate = ''
+  /** 记录「这个日期 + 这个 diaryTime」已提示过；改时间后会重新提示一次 */
+  private diaryDueNotedKey = ''
   private readonly diaryAgents = new Map<string, { agent: Agent; dispose(): Promise<void> }>()
   private cookieHealthLastAt = 0
   /** 上一次看到的 cookie 健康状态（只在切换时提醒） */
@@ -1316,14 +1317,16 @@ export class Bridge {
     try {
       const today = this.localDate(now)
       const since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-      if (this.diaryDueNotedDate !== today) {
-        this.diaryDueNotedDate = today
+      const dueKey = today + '|' + this.opts.config.diaryTime
+      if (this.diaryDueNotedKey !== dueKey) {
+        this.diaryDueNotedKey = dueKey
         this.opts.log('info', '每日回顾到点（' + this.opts.config.diaryTime + '），开始检查 ' + String(this.chats.size) + ' 个会话')
       }
       const noteSkip = (key: string, reason: string, message: string): void => {
         const seen = this.diaryNoted.get(key)
-        if (seen === today + '|' + reason) return
-        this.diaryNoted.set(key, today + '|' + reason)
+        const stamp = dueKey + '|' + reason
+        if (seen === stamp) return
+        this.diaryNoted.set(key, stamp)
         this.opts.log('info', message)
       }
       if (this.chats.size === 0) {
