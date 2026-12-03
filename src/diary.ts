@@ -5,6 +5,10 @@ export interface DiaryPromptInput {
   today: string
   self: string
   lastDiaries: Array<{ date: string; text: string }>
+  /** 已经认识的人/事（标题 + 摘要） */
+  pages?: ReadonlyArray<{ title: string; content: string }>
+  /** 当前关系 */
+  relations?: ReadonlyArray<{ name: string; closeness: number; feel: string }>
   transcript: readonly string[]
 }
 
@@ -19,6 +23,11 @@ export function buildDiaryPrompt(input: DiaryPromptInput): string {
     '【最近两篇日记】',
     input.lastDiaries.length === 0 ? '（还没写）' : input.lastDiaries.map(d => d.date + '：' + d.text).join('\n'),
     '',
+    '【已经认识的人/事】',
+    (input.pages ?? []).length === 0 ? '（还没写）' : (input.pages ?? []).map(page => '[[' + page.title + ']]：' + page.content.slice(0, 80)).join('\n'),
+    '【当前关系】',
+    (input.relations ?? []).length === 0 ? '（还没写）' : (input.relations ?? []).map(item => item.name + '：熟 ' + String(Math.round(item.closeness)) + '/5，' + item.feel).join('\n'),
+    '',
     '【今天的群聊（时间 昵称: 内容）】',
     input.transcript.join('\n'),
     '',
@@ -27,7 +36,9 @@ export function buildDiaryPrompt(input: DiaryPromptInput): string {
     '2. self：只有在今天的经历让你对自己的看法有变化时才重写（完整替换，≤400 字）；没变化就留空字符串。不要改名字/身份，不要复述设定。',
     '3. 不要写手机号、地址、密钥等敏感信息。',
     '4. topics：可选，1~3 条「明天想聊/想问他」的具体话题（每条 ≤30 字）；没有就空数组。不要写泛泛的“聊聊近况”。',
-    '5. 输出格式：{"diary":"...","self":"...","topics":["..."]}',
+    '5. know_updates：可选，最多 3 条；需要新建或更新对某个人/某件事的认识时给出 {title, content}，content ≤150 字；没有就空数组。',
+    '6. relations：可选，最多 5 条；只有关系/态度确实变化时给出 {name, closeness(0-5), feel(≤40 字)}；没有就空数组。',
+    '7. 输出格式：{"diary":"...","self":"...","topics":["..."],"know_updates":[],"relations":[]}',
   ].join('\n')
 }
 
@@ -35,6 +46,8 @@ export interface DiaryPayload {
   diary: string
   self: string
   topics: string[]
+  knowUpdates: Array<{ title: string; content: string }>
+  relations: Array<{ name: string; closeness: number; feel: string }>
 }
 
 /** 解析模型输出（容忍 ```json 围栏和多余文字）。 */
@@ -47,14 +60,35 @@ export function parseDiaryPayload(text: string): DiaryPayload | undefined {
   const end = candidate.lastIndexOf('}')
   if (start < 0 || end <= start) return undefined
   try {
-    const raw = JSON.parse(candidate.slice(start, end + 1)) as { diary?: unknown; self?: unknown; topics?: unknown }
+    const raw = JSON.parse(candidate.slice(start, end + 1)) as { diary?: unknown; self?: unknown; topics?: unknown; know_updates?: unknown; relations?: unknown }
     const topics = Array.isArray(raw.topics)
       ? raw.topics.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim().slice(0, 60)).slice(0, 3)
+      : []
+    const knowUpdates = Array.isArray(raw.know_updates)
+      ? raw.know_updates.flatMap(item => {
+          if (item === null || typeof item !== 'object') return []
+          const title = typeof (item as { title?: unknown }).title === 'string' ? (item as { title: string }).title.trim().slice(0, 40) : ''
+          const content = typeof (item as { content?: unknown }).content === 'string' ? (item as { content: string }).content.trim().slice(0, 300) : ''
+          return title === '' || content === '' ? [] : [{ title, content }]
+        }).slice(0, 3)
+      : []
+    const relations = Array.isArray(raw.relations)
+      ? raw.relations.flatMap(item => {
+          if (item === null || typeof item !== 'object') return []
+          const name = typeof (item as { name?: unknown }).name === 'string' ? (item as { name: string }).name.trim().slice(0, 40) : ''
+          if (name === '') return []
+          const closenessRaw = Number((item as { closeness?: unknown }).closeness)
+          const closeness = Number.isFinite(closenessRaw) ? Math.min(5, Math.max(0, closenessRaw)) : 2
+          const feel = typeof (item as { feel?: unknown }).feel === 'string' ? (item as { feel: string }).feel.trim().slice(0, 120) : ''
+          return [{ name, closeness, feel }]
+        }).slice(0, 5)
       : []
     return {
       diary: typeof raw.diary === 'string' ? raw.diary.trim().slice(0, 600) : '',
       self: typeof raw.self === 'string' ? raw.self.trim().slice(0, 800) : '',
       topics,
+      knowUpdates,
+      relations,
     }
   } catch {
     return undefined

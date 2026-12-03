@@ -18,6 +18,7 @@ import { installModelSelection } from '@deepseek-ai/dsh-agent'
 
 import { collectCookieAlerts } from './cookiealert.js'
 import { PersonaStateStore, eventOf, renderPersonaState } from './personastate.js'
+import { UnifiedStore, renderEntities, type UnifiedMemory } from './unified.js'
 import { buildDiaryPrompt, diaryKeyAllowed, isDiaryDue, parseDiaryPayload } from './diary.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
@@ -171,6 +172,7 @@ export class Bridge {
   /** 群/私聊记忆（一群一目录 + mnemon 长期记忆）。 */
   private readonly mem: MemoryStore
   private readonly pstate: PersonaStateStore
+  private readonly unified: UnifiedStore
   /** 游戏 wiki 联动（查一次，按意图包装；失败静默） */
   private readonly gameWiki: GameWiki
   /** B 站链接 → 「看过」上下文（弹幕高光 + 字幕节选） */
@@ -230,6 +232,7 @@ export class Bridge {
     this.douyinLink = new DouyinLink({ ctx: opts.ctx, enabled: true, log: opts.log })
     const memoryRoot = normalizePath(join(normalizePath(opts.config.workspacePath) || process.cwd(), 'memory'))
     this.pstate = new PersonaStateStore({ root: memoryRoot, log: opts.log })
+    this.unified = new UnifiedStore(memoryRoot)
     this.mem = new MemoryStore({
       ctx: opts.ctx,
       root: memoryRoot,
@@ -1019,13 +1022,18 @@ export class Bridge {
       // 主动发言也要带完整记忆块（空间 id / 固定层召回指令 / 自动记忆规则），与 @ 触发时一致
       let memoryBlock = ''
       let proactiveSpaceId: string | undefined
+      const proactiveKnowText = recent.slice(-3).join('\n')
+      const proactiveCard = this.currentPersonaCard().name
+      const proactiveMemory = await this.unified.load(ref.key, proactiveCard)
+      const proactivePersonBlock = renderEntities(proactiveMemory, proactiveKnowText)
       if (this.opts.config.memoryEnabled) {
         try {
           proactiveSpaceId = await this.mem.ensureSpace(ref.key, chat.agent)
+          if (proactiveSpaceId !== undefined && proactiveMemory.spaceId !== proactiveSpaceId) await this.unified.setSpaceId(ref.key, proactiveCard, proactiveSpaceId)
           const recalled = this.opts.config.memoryBackend === 'file'
             ? await this.mem.recall(ref.key, recent.slice(-5).join(' '), chat.agent)
             : ''
-          memoryBlock = this.mem.buildInjection({ chatKey: ref.key, recent, recallText: recalled, spaceId: proactiveSpaceId, recentExpressions: this.recentMemeCaptions, summary: (await this.mem.readSummary(ref.key))?.text, facts: { glossary: await this.mem.topTexts(ref.key, 'glossary', 8), setting: await this.mem.topTexts(ref.key, 'setting', 8), preference: await this.mem.topTexts(ref.key, 'preference', 6), style: await this.mem.topTexts(ref.key, 'style', 2), todo: await this.mem.topTexts(ref.key, 'todo', 5), event: await this.mem.topTexts(ref.key, 'event', 5) }, people: await this.peopleFor(ref.key), memeNudge: this.memeNudgeFor(ref.key), memeCatalog: await this.memeCatalogText(), memeAllowed: this.memeAllowedFor(ref.key), memeSinceLast: this.repliesSinceMeme.get(ref.key) ?? 0 })
+          memoryBlock = this.mem.buildInjection({ chatKey: ref.key, recent, recallText: recalled, spaceId: proactiveMemory.spaceId ?? proactiveSpaceId, recentExpressions: this.recentMemeCaptions, summary: proactiveMemory.summary?.text, facts: { glossary: this.unified.factsOf(proactiveMemory, 'glossary', 8), setting: this.unified.factsOf(proactiveMemory, 'setting', 8), preference: this.unified.factsOf(proactiveMemory, 'preference', 6), style: this.unified.factsOf(proactiveMemory, 'style', 2), todo: this.unified.factsOf(proactiveMemory, 'todo', 5), event: this.unified.factsOf(proactiveMemory, 'event', 5) }, people: [] as Array<{ name: string; style?: string; topics?: readonly string[] }>, memeNudge: this.memeNudgeFor(ref.key), memeCatalog: await this.memeCatalogText(), memeAllowed: this.memeAllowedFor(ref.key), memeSinceLast: this.repliesSinceMeme.get(ref.key) ?? 0 })
         } catch (error) {
           this.opts.log('debug', '主动发言记忆注入失败: ' + (error instanceof Error ? error.message : String(error)))
         }
@@ -1063,8 +1071,11 @@ export class Bridge {
       let douyinHint = await this.douyinLink.blockFor(recent.slice(-3).join('\n'), chat.ref.key)
       let pstateBlock = ''
       try {
-        const state = await this.pstate.load(chat.ref.key, this.currentPersonaCard().name)
-        pstateBlock = renderPersonaState(state)
+        const card = this.currentPersonaCard()
+        const state = await this.pstate.load(chat.ref.key, card.name)
+        const knowBlock = proactivePersonBlock
+        const hasSummary = (proactiveMemory.summary?.text ?? '') !== ''
+        pstateBlock = renderPersonaState(state, 800, { diaryLimit: hasSummary ? 1 : 2 }) + (knowBlock === '' ? '' : '\n' + knowBlock)
       } catch (error) {
         this.opts.log('debug', '人格状态注入失败: ' + describe(error))
       }
@@ -1178,20 +1189,6 @@ export class Bridge {
     if (threshold <= 0) return 0
     const missed = this.repliesSinceMeme.get(key) ?? 0
     return missed >= threshold ? missed : 0
-  }
-
-  /** 人物群像 → 注入用数组（按评分取前 6，名字+画像）。 */
-  private async peopleFor(chatKey: string): Promise<Array<{ name: string; style?: string; topics?: readonly string[] }>> {
-    try {
-      const limit = Math.max(0, Math.floor(this.opts.config.peopleLimit))
-    const texts = await this.mem.topTexts(chatKey, 'person', limit > 0 ? limit : 200)
-      return texts.map(text => {
-        const [name, ...rest] = text.split('：')
-        return { name: (name ?? text).trim(), style: rest.join('：').trim() }
-      })
-    } catch {
-      return []
-    }
   }
 
   /** 从磁盘恢复遗留的待归档批次（进程重启/升级后不会丢）。 */
@@ -1380,7 +1377,19 @@ export class Bridge {
     this.diaryAgents.set(key, handle)
     const sessionId = String(handle.agent.session.id)
     const state = await this.pstate.load(key, cardName)
-    const prompt = buildDiaryPrompt({ chatKey: key, cardName, today, self: state.self, lastDiaries: state.diaries, transcript: rows })
+    const memory = await this.unified.load(key, cardName)
+    const peopleNow = this.unified.entitiesOf(memory).filter((entity): entity is import('./unified.js').PersonEntity => entity.type === 'person')
+    const knowPages = this.unified.entitiesOf(memory).filter((entity): entity is import('./unified.js').TopicEntity => entity.type === 'topic')
+    const prompt = buildDiaryPrompt({
+      chatKey: key,
+      cardName,
+      today,
+      self: state.self,
+      lastDiaries: state.diaries,
+      pages: knowPages.map(page => ({ title: page.title, content: page.content })),
+      relations: peopleNow.map(item => ({ name: item.name, closeness: item.closeness, feel: item.feel })),
+      transcript: rows,
+    })
     const text = await this.collectArchiveOutput(sessionId, async () => {
       await handle.agent.followup(createUserMessage({
         content: [{ type: 'text', text: prompt }],
@@ -1395,6 +1404,11 @@ export class Bridge {
     if (payload.diary !== '') await this.pstate.saveDiary(key, cardName, today, payload.diary)
     if (payload.self !== '') await this.pstate.saveSelf(key, cardName, payload.self)
     if (payload.topics.length > 0) await this.pstate.saveTopics(key, cardName, payload.topics)
+    await this.unified.applyDiary(key, cardName, {
+      topics: payload.topics,
+      know_updates: payload.knowUpdates,
+      relations: payload.relations,
+    }, today, payload.diary)
     this.opts.log('info', '每日回顾完成 ' + key + '（日记 ' + String(payload.diary.length) + ' 字' + (payload.self === '' ? '' : '，self 已更新') + '）')
   }
 
@@ -1531,20 +1545,21 @@ export class Bridge {
       // 标题只是可读性，失败不影响归档
     }
     // 带上现有记忆，让模型输出"合并后的完整版"（更新而不是叠加）
-    const existingSummary = await this.mem.readSummary(key)
-    const existingItems = await this.mem.readItems(key)
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.load(key, card)
     const peopleLimit = Math.max(0, Math.floor(this.opts.config.peopleLimit))
-    const existingPeople = existingItems.filter(item => item.kind === 'person')
+    const existingPeople = this.unified.entitiesOf(memory)
+      .filter((entity): entity is import('./unified.js').PersonEntity => entity.type === 'person')
     const existing = {
-      summary: existingSummary?.text,
-      people: (peopleLimit > 0 ? existingPeople.slice(0, peopleLimit) : existingPeople).map(item => {
-        const [name, ...rest] = item.text.split('：')
-        return { name: (name ?? item.text).trim(), style: rest.join('：').trim() !== '' ? rest.join('：').trim() : undefined }
-      }),
-      glossary: existingItems.filter(item => item.kind === 'glossary').slice(0, 15).map(item => item.text),
-      setting: existingItems.filter(item => item.kind === 'setting').slice(0, 15).map(item => item.text),
+      summary: memory.summary?.text,
+      people: (peopleLimit > 0 ? existingPeople.slice(0, peopleLimit) : existingPeople).map(person => ({
+        name: person.name,
+        style: [person.role, person.understanding].filter(part => part !== '').join('；') || undefined,
+      })),
+      glossary: this.unified.factsOf(memory, 'glossary', 15),
+      setting: this.unified.factsOf(memory, 'setting', 15),
     }
-    const spaceId = await this.mem.readSpaceId(key)
+    const spaceId = memory.spaceId ?? await this.mem.readSpaceId(key)
     const text = await this.collectArchiveOutput(sessionId, async () => {
       await handle.agent.followup(createUserMessage({
         content: [{ type: 'text', text: buildArchivePrompt({ path: pending.path, count: pending.count, chatKey: key, existing, spaceId, peopleLimit }) }],
@@ -1594,46 +1609,20 @@ export class Bridge {
 
   /** 归档落盘：条目走评分合并（同 key 累加 hits），再按评分淘汰边缘条目。 */
   private async applyArchivePayload(key: string, pending: { from: number; to: number; count: number }, payload: ArchivePayload): Promise<void> {
-    const incoming: Array<{ kind: 'summary' | 'glossary' | 'setting' | 'person' | 'preference' | 'style' | 'todo' | 'event'; text: string; weight?: number; expiresAt?: number }> = []
-    if (payload.summary !== undefined) incoming.push({ kind: 'summary', text: payload.summary, weight: 5 })
-    for (const person of payload.people ?? []) {
-      const detail = [person.style, person.topics !== undefined && person.topics.length > 0 ? '常聊 ' + person.topics.join('/') : '']
-        .filter(part => part !== undefined && part !== '')
-        .join('；')
-      incoming.push({ kind: 'person', text: person.name + (detail !== '' ? '：' + detail : ''), weight: person.weight })
-    }
-    for (const item of payload.glossary ?? []) incoming.push({ kind: 'glossary', text: item.text, weight: item.weight })
-    for (const item of payload.setting ?? []) incoming.push({ kind: 'setting', text: item.text, weight: item.weight })
-    for (const item of payload.preference ?? []) incoming.push({ kind: 'preference', text: item.text, weight: item.weight })
-    for (const item of payload.style ?? []) incoming.push({ kind: 'style', text: item.text, weight: item.weight })
-    // todo：有 when 就到次日失效；没 when 给 14 天兜底
-    for (const item of payload.todo ?? []) {
-      const due = item.when !== undefined ? Date.parse(item.when + 'T23:59:59') : Number.NaN
-      const expiresAt = Number.isFinite(due) ? due + 86_400_000 : Date.now() + 14 * 86_400_000
-      incoming.push({ kind: 'todo', text: item.when !== undefined ? item.text + '（' + item.when + '）' : item.text, weight: item.weight ?? 4, expiresAt })
-    }
-    // event：有 when 就保留 archiveEventDays 天，没有就按今天算
-    for (const item of payload.event ?? []) {
-      const base = item.when !== undefined ? Date.parse(item.when + 'T12:00:00') : Date.now()
-      const expiresAt = (Number.isFinite(base) ? base : Date.now()) + this.opts.config.archiveEventDays * 86_400_000
-      incoming.push({ kind: 'event', text: item.when !== undefined ? item.text + '（' + item.when + '）' : item.text, weight: item.weight ?? 2, expiresAt })
-    }
-    const result = await this.mem.mergeItemsInto(key, incoming, { maxPerKind: 30 })
-    if (payload.summary !== undefined) {
-      const prev = await this.mem.readSummary(key)
-      await this.mem.saveSummary(key, { text: payload.summary, from: prev?.from ?? pending.from, to: pending.to })
-    }
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.applyArchive(key, card, payload, this.opts.config.archiveEventDays)
     await this.mem.saveArchiveState(key, { archivedUpTo: pending.to, lastAt: Date.now() })
-    await this.mem.writeDigest(key).catch(() => undefined)
+    const people = this.unified.entitiesOf(memory).filter(entity => entity.type === 'person').length
+    const facts = Object.values(memory.facts).reduce((sum, list) => sum + list.length, 0)
     this.opts.log('info', '归档完成 ' + key + '：' + pending.count + ' 条 → 摘要'
-      + (payload.summary !== undefined ? '有' : '无') + '，人物 ' + String(payload.people?.length ?? 0) + ' 位'
+      + (memory.summary !== undefined ? '有' : '无') + '，人物 ' + String(people) + ' 位'
+      + '，事实 ' + String(facts) + ' 条'
       + (payload.glossary !== undefined ? '，黑话 ' + String(payload.glossary.length) : '')
       + (payload.setting !== undefined ? '，设定 ' + String(payload.setting.length) : '')
       + (payload.preference !== undefined ? '，偏好 ' + String(payload.preference.length) : '')
       + (payload.style !== undefined ? '，氛围 ' + String(payload.style.length) : '')
       + (payload.todo !== undefined ? '，待办 ' + String(payload.todo.length) : '')
-      + (payload.event !== undefined ? '，事件 ' + String(payload.event.length) : '')
-      + '（条目 ' + String(result.kept) + '，淘汰 ' + String(result.dropped) + '）')
+      + (payload.event !== undefined ? '，事件 ' + String(payload.event.length) : ''))
   }
 
   private bumpArchiveMiss(key: string): number {
@@ -1940,6 +1929,10 @@ export class Bridge {
     const media = await this.resolveInboundMedia(msg, chat)
     const textWithoutImageMarkers = rawText.replace(/\[图片\]/g, '').replace(/\n{2,}/g, '\n').trim()
     let memoryBlock = ''
+    const cardForKnow = this.currentPersonaCard()
+    const memory = await this.unified.load(ref.key, cardForKnow.name)
+    const personBlock = renderEntities(memory, textWithoutImageMarkers)
+    let summaryText: string | undefined
     if (this.opts.config.memoryEnabled) {
       try {
         const recent = await this.mem.readRecent(ref.key)
@@ -1947,7 +1940,9 @@ export class Bridge {
         const query = history.slice(-5).join(' ')
         const recalled = query === '' ? '' : await this.mem.recall(ref.key, query, chat.agent)
         const spaceId = await this.mem.ensureSpace(ref.key, chat.agent)
-        memoryBlock = this.mem.buildInjection({ chatKey: ref.key, recent: history, recallText: recalled, spaceId, recentExpressions: this.recentMemeCaptions, summary: (await this.mem.readSummary(ref.key))?.text, facts: { glossary: await this.mem.topTexts(ref.key, 'glossary', 8), setting: await this.mem.topTexts(ref.key, 'setting', 8), preference: await this.mem.topTexts(ref.key, 'preference', 6), style: await this.mem.topTexts(ref.key, 'style', 2), todo: await this.mem.topTexts(ref.key, 'todo', 5), event: await this.mem.topTexts(ref.key, 'event', 5) }, people: await this.peopleFor(ref.key), memeNudge: this.memeNudgeFor(ref.key), memeCatalog: await this.memeCatalogText(), memeAllowed: this.memeAllowedFor(ref.key), memeSinceLast: this.repliesSinceMeme.get(ref.key) ?? 0 })
+        if (spaceId !== undefined && memory.spaceId !== spaceId) await this.unified.setSpaceId(ref.key, cardForKnow.name, spaceId)
+        summaryText = memory.summary?.text
+        memoryBlock = this.mem.buildInjection({ chatKey: ref.key, recent: history, recallText: recalled, spaceId: memory.spaceId ?? spaceId, recentExpressions: this.recentMemeCaptions, summary: summaryText, facts: { glossary: this.unified.factsOf(memory, 'glossary', 8), setting: this.unified.factsOf(memory, 'setting', 8), preference: this.unified.factsOf(memory, 'preference', 6), style: this.unified.factsOf(memory, 'style', 2), todo: this.unified.factsOf(memory, 'todo', 5), event: this.unified.factsOf(memory, 'event', 5) }, people: [], memeNudge: this.memeNudgeFor(ref.key), memeCatalog: await this.memeCatalogText(), memeAllowed: this.memeAllowedFor(ref.key), memeSinceLast: this.repliesSinceMeme.get(ref.key) ?? 0 })
       } catch (error) {
         this.opts.log('debug', '记忆注入失败: ' + (error instanceof Error ? error.message : String(error)))
       }
@@ -1956,8 +1951,14 @@ export class Bridge {
     // 人格状态：按消息打心情事件，并把 self/mood/最近日记注入本轮
     let pstateBlock = ''
     try {
-      await this.pstate.recordEvent(ref.key, this.currentPersonaCard().name, eventOf(textWithoutImageMarkers))
-      pstateBlock = renderPersonaState(await this.pstate.load(ref.key, this.currentPersonaCard().name))
+      const card = cardForKnow
+      const event = eventOf(textWithoutImageMarkers)
+      await this.pstate.recordEvent(ref.key, card.name, event)
+      if ((event === 'praise' || event === 'insult') && senderNick !== '') {
+        await this.unified.bump(ref.key, card.name, senderNick, event === 'praise' ? 0.3 : -0.3, event === 'praise' ? '刚夸过我' : '刚怼过我')
+      }
+      const knowBlock = personBlock
+      pstateBlock = renderPersonaState(await this.pstate.load(ref.key, card.name), 800, { diaryLimit: summaryText === undefined || summaryText === '' ? 2 : 1 }) + (knowBlock === '' ? '' : '\n' + knowBlock)
     } catch (error) {
       this.opts.log('debug', '人格状态注入失败: ' + describe(error))
     }
@@ -2759,6 +2760,47 @@ export class Bridge {
   /** 工具用：改写 self.md（受人物卡边界约束由模型自己把握）。 */
   async personaSetSelf(chatKey: string, text: string): Promise<void> {
     await this.pstate.saveSelf(chatKey, this.currentPersonaCard().name, text)
+  }
+
+  /** 工具用：认识页 + 关系列表。 */
+  async personaKnow(chatKey: string): Promise<{ pages: Array<{ title: string; content: string }>; relations: Array<{ name: string; closeness: number; feel: string }> }> {
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.load(chatKey, card)
+    const people = this.unified.entitiesOf(memory).filter((entity): entity is import('./unified.js').PersonEntity => entity.type === 'person')
+    const topics = this.unified.entitiesOf(memory).filter((entity): entity is import('./unified.js').TopicEntity => entity.type === 'topic')
+    return {
+      pages: topics.map(topic => ({ title: topic.title, content: topic.content })),
+      relations: people.map(person => ({ name: person.name, closeness: person.closeness, feel: person.feel })),
+    }
+  }
+
+  /** 工具用：读一页认识（人物优先读统一档案）。 */
+  async personaKnowRead(chatKey: string, title: string): Promise<string> {
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.load(chatKey, card)
+    const person = this.unified.personOf(memory, title)
+    if (person !== undefined) {
+      return [person.role, person.understanding, '熟 ' + String(Math.round(person.closeness)) + '/5' + (person.feel === '' ? '' : '，' + person.feel)].filter(part => part !== '').join('；')
+    }
+    const topic = this.unified.entitiesOf(memory).find(entity => entity.type === 'topic' && entity.title === title)
+    return topic !== undefined && topic.type === 'topic' ? topic.content : ''
+  }
+
+  /** 工具用：写/更新一页认识（人物写 understanding，不新建第二份）。 */
+  async personaKnowWrite(chatKey: string, title: string, content: string): Promise<void> {
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.load(chatKey, card)
+    const person = this.unified.personOf(memory, title)
+    if (person !== undefined) await this.unified.setUnderstanding(chatKey, card, person.name, content)
+    else await this.unified.writeTopic(chatKey, card, title, content)
+  }
+
+  /** 工具用：读一段关系。 */
+  async personaRelation(chatKey: string, name: string): Promise<{ closeness: number; feel: string } | undefined> {
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.load(chatKey, card)
+    const person = this.unified.personOf(memory, name)
+    return person === undefined ? undefined : { closeness: person.closeness, feel: person.feel }
   }
 
   /** 工具用：写一篇日记（缺省今天）。 */

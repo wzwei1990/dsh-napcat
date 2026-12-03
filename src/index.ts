@@ -118,6 +118,10 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
   personaState: (chatKey: string) => bridge.personaState(chatKey),
   personaSetSelf: (chatKey: string, text: string) => bridge.personaSetSelf(chatKey, text),
   personaWriteDiary: (chatKey: string, text: string, date?: string) => bridge.personaWriteDiary(chatKey, text, date),
+  personaKnow: (chatKey: string) => bridge.personaKnow(chatKey),
+  personaKnowRead: (chatKey: string, title: string) => bridge.personaKnowRead(chatKey, title),
+  personaKnowWrite: (chatKey: string, title: string, content: string) => bridge.personaKnowWrite(chatKey, title, content),
+  personaRelation: (chatKey: string, name: string) => bridge.personaRelation(chatKey, name),
   })
 
   // 设置页「发一条测试语音」：给指定/最近的会话发一条语音（用户在 QQ 里听得到才算通）

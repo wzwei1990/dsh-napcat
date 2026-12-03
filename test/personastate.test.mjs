@@ -76,3 +76,48 @@ test('MemoryStore.chatKeys：从记忆目录反推会话 key', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('摘要存在时日记只注入 1 篇且更短', () => {
+  const state = {
+    self: '',
+    mood: defaultMood(),
+    diaries: [
+      { date: '2026-12-02', text: 'A'.repeat(120) },
+      { date: '2026-12-01', text: 'B'.repeat(120) },
+    ],
+    topics: [],
+  }
+  const two = renderPersonaState(state)
+  const one = renderPersonaState(state, 800, { diaryLimit: 1 })
+  assert.ok(two.includes('12-02') && two.includes('12-01'))
+  assert.ok(one.includes('12-02') && !one.includes('12-01'))
+  assert.ok(one.length < two.length)
+})
+
+test('topics 超过 2 天自动过期', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-topics2-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    const old = new Date(Date.now() - 3 * 86_400_000).toISOString().slice(0, 10)
+    await store.saveTopics('group:1', '大肥鱼', ['旧话题'], old)
+    const state = await store.load('group:1', '大肥鱼')
+    assert.deepEqual(state.topics, [])
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('MemoryStore 热缓存：写入后立即可见（不返回旧值）', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-cache-'))
+  try {
+    const { MemoryStore } = await import('../lib/memory.js')
+    const store = new MemoryStore({ ctx: {}, root, spacePrefix: 'napcat-', backend: 'file', recentLimit: 20, injectRecent: 10, injectMaxChars: 2000, log: () => {} })
+    const before = await store.readItems('group:1')
+    assert.equal(before.length, 0)
+    await store.mergeItemsInto('group:1', [{ kind: 'setting', text: '群规矩' }])
+    const after = await store.readItems('group:1')
+    assert.ok(after.some(item => item.text === '群规矩'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

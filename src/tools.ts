@@ -54,6 +54,10 @@ export interface ToolDeps {
   personaState?: (chatKey: string) => Promise<{ self: string; mood: { mood: number; energy: number; reason: string }; diaries: Array<{ date: string; text: string }> }>
   personaSetSelf?: (chatKey: string, text: string) => Promise<void>
   personaWriteDiary?: (chatKey: string, text: string, date?: string) => Promise<void>
+  personaKnow?: (chatKey: string) => Promise<{ pages: Array<{ title: string; content: string }>; relations: Array<{ name: string; closeness: number; feel: string }> }>
+  personaKnowRead?: (chatKey: string, title: string) => Promise<string>
+  personaKnowWrite?: (chatKey: string, title: string, content: string) => Promise<void>
+  personaRelation?: (chatKey: string, name: string) => Promise<{ closeness: number; feel: string } | undefined>
   /** 可用人物卡列表（内置 + persona 目录） */
   personaCards?: () => string[]
   /** 会话 id → 当前 QQ 会话（省略 chat_id 时用） */
@@ -411,7 +415,8 @@ export function registerTools(
     name: 'napcat_persona',
     description: '查看本群的人物卡与最近的性格倾向，或追加一条性格倾向。action=list 看概况；action=traits 只看倾向；action=cards 列出可用人物卡；action=trait 追加（模型发现自己对某类话题有稳定反应时调用，每轮最多 1 条）。',
     parameters: {
-      action: { type: 'string', required: true, description: 'list / traits / trait / state / self / diary' },
+      action: { type: 'string', required: true, description: 'list / traits / trait / state / self / diary / know / know-read / know-write / relation' },
+      title: { type: 'string', description: 'action=know-read/know-write 的页面标题' },
       text: { type: 'string', description: 'action=trait/self/diary 的文本' },
       date: { type: 'string', description: 'action=diary 的日期 YYYY-MM-DD（缺省今天）' },
       chat_id: { type: 'string', description: '可选：private:<QQ> 或 group:<群号>（缺省=当前会话）' },
@@ -419,7 +424,7 @@ export function registerTools(
     output: textOutput(),
     isConcurrencySafe: () => true,
     execute: async (args, exec) => {
-      const input = args as { action?: string; text?: string; date?: string; chat_id?: string }
+      const input = args as { action?: string; text?: string; title?: string; date?: string; chat_id?: string }
       const action = String(input.action ?? 'list')
       const target = resolveChat(input.chat_id, exec)
       const key = target.kind + ':' + target.id
@@ -429,6 +434,33 @@ export function registerTools(
       if (action === 'cards') {
         return '可用人物卡：' + (deps.personaCards === undefined ? '（未知）' : deps.personaCards().join(' / '))
           + '\n切换方式：设置页「用哪张人物卡」填名字（或放 ~/.dsh/dsh-napcat/persona/<名字>.json）。'
+      }
+      if (action === 'know') {
+        const data = await deps.personaKnow?.(key)
+        if (data === undefined) return '认识页不可用'
+        const lines: string[] = []
+        lines.push('认识页：' + (data.pages.length === 0 ? '（还没有）' : data.pages.map(page => '[[' + page.title + ']]').join(' ')))
+        lines.push('关系：' + (data.relations.length === 0 ? '（还没有）' : data.relations.map(item => item.name + ' 熟' + String(Math.round(item.closeness)) + '/5').join('、')))
+        return lines.join('\n')
+      }
+      if (action === 'know-read') {
+        const title = String(input.title ?? input.text ?? '').trim()
+        if (title === '') return '标题是空的'
+        const content = await deps.personaKnowRead?.(key, title)
+        return content === undefined || content === '' ? '没有这一页：' + title : '[[' + title + ']]\n' + content
+      }
+      if (action === 'know-write') {
+        const title = String(input.title ?? '').trim()
+        const content = String(input.text ?? '').trim()
+        if (title === '' || content === '') return '标题和内容都要有'
+        await deps.personaKnowWrite?.(key, title, content)
+        return '已写入认识页：[[' + title + ']]'
+      }
+      if (action === 'relation') {
+        const name = String(input.text ?? input.title ?? '').trim()
+        if (name === '') return '要查谁？'
+        const rel = await deps.personaRelation?.(key, name)
+        return rel === undefined ? '还没有对 ' + name + ' 的关系记录' : name + '：熟 ' + String(Math.round(rel.closeness)) + '/5，' + (rel.feel === '' ? '最近没什么特别' : rel.feel)
       }
       if (action === 'state') {
         const state = await deps.personaState?.(key)

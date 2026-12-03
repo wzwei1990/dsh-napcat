@@ -35,6 +35,23 @@ export interface ToolDeps {
     }>;
     personaSetSelf?: (chatKey: string, text: string) => Promise<void>;
     personaWriteDiary?: (chatKey: string, text: string, date?: string) => Promise<void>;
+    personaKnow?: (chatKey: string) => Promise<{
+        pages: Array<{
+            title: string;
+            content: string;
+        }>;
+        relations: Array<{
+            name: string;
+            closeness: number;
+            feel: string;
+        }>;
+    }>;
+    personaKnowRead?: (chatKey: string, title: string) => Promise<string>;
+    personaKnowWrite?: (chatKey: string, title: string, content: string) => Promise<void>;
+    personaRelation?: (chatKey: string, name: string) => Promise<{
+        closeness: number;
+        feel: string;
+    } | undefined>;
     /** 可用人物卡列表（内置 + persona 目录） */
     personaCards?: () => string[];
     /** 会话 id → 当前 QQ 会话（省略 chat_id 时用） */

@@ -101,6 +101,7 @@ export declare class Bridge {
     /** 群/私聊记忆（一群一目录 + mnemon 长期记忆）。 */
     private readonly mem;
     private readonly pstate;
+    private readonly unified;
     /** 游戏 wiki 联动（查一次，按意图包装；失败静默） */
     private readonly gameWiki;
     /** B 站链接 → 「看过」上下文（弹幕高光 + 字幕节选） */
@@ -272,8 +273,6 @@ export declare class Bridge {
     private noteReplyMemeState;
     /** 连续几条回复没带表情（到阈值才提示，0=关闭）。 */
     private memeNudgeFor;
-    /** 人物群像 → 注入用数组（按评分取前 6，名字+画像）。 */
-    private peopleFor;
     /** 从磁盘恢复遗留的待归档批次（进程重启/升级后不会丢）。 */
     private restoreArchivePending;
     /** 从会话 key（group:123 / private:456）还原 ChatRef，用于重启后还没人说话时也能归档。 */
@@ -397,6 +396,27 @@ export declare class Bridge {
     }>;
     /** 工具用：改写 self.md（受人物卡边界约束由模型自己把握）。 */
     personaSetSelf(chatKey: string, text: string): Promise<void>;
+    /** 工具用：认识页 + 关系列表。 */
+    personaKnow(chatKey: string): Promise<{
+        pages: Array<{
+            title: string;
+            content: string;
+        }>;
+        relations: Array<{
+            name: string;
+            closeness: number;
+            feel: string;
+        }>;
+    }>;
+    /** 工具用：读一页认识（人物优先读统一档案）。 */
+    personaKnowRead(chatKey: string, title: string): Promise<string>;
+    /** 工具用：写/更新一页认识（人物写 understanding，不新建第二份）。 */
+    personaKnowWrite(chatKey: string, title: string, content: string): Promise<void>;
+    /** 工具用：读一段关系。 */
+    personaRelation(chatKey: string, name: string): Promise<{
+        closeness: number;
+        feel: string;
+    } | undefined>;
     /** 工具用：写一篇日记（缺省今天）。 */
     personaWriteDiary(chatKey: string, text: string, date?: string): Promise<void>;
     /** 工具用：追加一条性格倾向。 */

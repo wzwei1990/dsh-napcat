@@ -8,6 +8,7 @@
  */
 import { mkdir, readFile, readdir, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
+import { slugOf } from './paths.js'
 
 export interface MoodState {
   mood: number
@@ -37,8 +38,7 @@ const MAX_MOOD = 5
 const MAX_ENERGY = 5
 
 export function cardSlug(name: string): string {
-  const slug = name.trim().replace(/[\\/:*?"<>|\s]+/g, '_')
-  return slug === '' ? 'default' : slug
+  return slugOf(name)
 }
 
 export function defaultMood(now = Date.now()): MoodState {
@@ -101,14 +101,17 @@ function moodLine(mood: MoodState): string {
   return moodText + '｜' + energyText + (mood.reason === '' ? '' : '（' + mood.reason + '）')
 }
 
-export function renderPersonaState(state: PersonaState, maxChars = 800): string {
+export function renderPersonaState(state: PersonaState, maxChars = 800, options: { diaryLimit?: number } = {}): string {
   const blocks: string[] = []
   blocks.push('【你现在的状态】' + moodLine(state.mood))
   const self = state.self.trim()
   if (self !== '') blocks.push('【你怎么看自己】' + self.slice(0, 400))
-  const diaries = state.diaries.slice(0, 2)
+  // 有滚动摘要时日记只留 1 篇、更短：两者讲的是同一批事，避免重复占预算
+  const diaryLimit = Math.max(0, options.diaryLimit ?? 2)
+  const diaries = state.diaries.slice(0, diaryLimit)
   if (diaries.length > 0) {
-    blocks.push('【最近的日记】\n' + diaries.map(item => item.date.slice(5) + '：' + item.text.slice(0, 120)).join('\n'))
+    const perDiary = diaryLimit === 1 ? 80 : 120
+    blocks.push('【最近的日记】\n' + diaries.map(item => item.date.slice(5) + '：' + item.text.slice(0, perDiary)).join('\n'))
   }
   const topics = state.topics ?? []
   if (topics.length > 0) {
@@ -160,7 +163,17 @@ export class PersonaStateStore {
     let topics: string[] = []
     try {
       const raw = JSON.parse(await this.readText(join(dir, 'topics.json'))) as unknown
-      if (Array.isArray(raw)) topics = raw.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).slice(0, 3)
+      if (Array.isArray(raw)) {
+        topics = raw.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).slice(0, 3)
+      } else if (raw !== null && typeof raw === 'object') {
+        const record = raw as { date?: unknown; topics?: unknown }
+        const date = typeof record.date === 'string' ? record.date : ''
+        const ageDays = date === '' ? 99 : Math.abs(now - Date.parse(date + 'T00:00:00')) / 86_400_000
+        // 超过 2 天的“想聊”已经过时
+        if (ageDays <= 2 && Array.isArray(record.topics)) {
+          topics = record.topics.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).slice(0, 3)
+        }
+      }
     } catch {
       topics = []
     }
@@ -195,11 +208,11 @@ export class PersonaStateStore {
     await writeFile(join(dir, safe + '.md'), text.trim().slice(0, 600) + '\n', 'utf8')
   }
 
-  async saveTopics(chatKey: string, card: string, topics: readonly string[]): Promise<void> {
+  async saveTopics(chatKey: string, card: string, topics: readonly string[], date = new Date().toISOString().slice(0, 10)): Promise<void> {
     const dir = this.dir(chatKey, card)
     await mkdir(dir, { recursive: true })
     const clean = topics.map(x => x.trim()).filter(x => x !== '').slice(0, 3)
-    await writeFile(join(dir, 'topics.json'), JSON.stringify(clean), 'utf8')
+    await writeFile(join(dir, 'topics.json'), JSON.stringify({ date, topics: clean }), 'utf8')
   }
 
   /** 今天是否已有日记。 */

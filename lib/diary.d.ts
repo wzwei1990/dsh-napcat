@@ -8,6 +8,17 @@ export interface DiaryPromptInput {
         date: string;
         text: string;
     }>;
+    /** 已经认识的人/事（标题 + 摘要） */
+    pages?: ReadonlyArray<{
+        title: string;
+        content: string;
+    }>;
+    /** 当前关系 */
+    relations?: ReadonlyArray<{
+        name: string;
+        closeness: number;
+        feel: string;
+    }>;
     transcript: readonly string[];
 }
 export declare function buildDiaryPrompt(input: DiaryPromptInput): string;
@@ -15,6 +26,15 @@ export interface DiaryPayload {
     diary: string;
     self: string;
     topics: string[];
+    knowUpdates: Array<{
+        title: string;
+        content: string;
+    }>;
+    relations: Array<{
+        name: string;
+        closeness: number;
+        feel: string;
+    }>;
 }
 /** 解析模型输出（容忍 ```json 围栏和多余文字）。 */
 export declare function parseDiaryPayload(text: string): DiaryPayload | undefined;

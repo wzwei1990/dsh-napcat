@@ -29,6 +29,9 @@ export declare function parseSpaceMap(raw: string): Record<string, string>;
 export declare class MemoryStore {
     private readonly opts;
     constructor(opts: MemoryOptions);
+    /** 2 秒热缓存：一轮注入会多次读 items/recent，避免重复 IO */
+    private readonly itemsCache;
+    private readonly recentCache;
     /** 每个聊天一个目录：memory/group-<号> / memory/private-<QQ> */
     private dirFor;
     private ensureDir;
@@ -92,6 +95,8 @@ export declare class MemoryStore {
     recentNewestAt(chatKey: string): Promise<number>;
     /** 当前缓冲条数（用于判断是否需要预热）。 */
     recentCount(chatKey: string): Promise<number>;
+    /** 读 recent.jsonl 的原始行（2 秒缓存，一轮注入/日记共用）。 */
+    private recentRows;
     /** 读最近 N 条，返回「昵称: 内容」行。 */
     readRecent(chatKey: string, limit?: number): Promise<string[]>;
     /** 有记忆目录的会话 key（group:xxx / private:xxx），用于启动时没有活跃会话也能检查。 */
