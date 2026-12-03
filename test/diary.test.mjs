@@ -40,6 +40,7 @@ test('每日回顾时间：支持分钟，过点后当小时内仍触发', async
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 17, 35), '17:35'), true)
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 17, 36), '17:35'), true)
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 17, 34), '17:35'), false)
+  assert.equal(isDiaryDue(new Date(2026, 11, 2, 17, 37), '17:35'), false)
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 18, 40), '17:35'), false)
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 23, 0), 'bad'), true)
 })

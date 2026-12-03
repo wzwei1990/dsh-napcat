@@ -1,6 +1,6 @@
 /** 群/私聊记忆：一群一目录隔离 + 最近消息缓冲；长期记忆走 mnemon（失败则落本地 notes.md）。 */
 
-import { appendFile, mkdir, readFile, rename, stat as fsStat, writeFile } from 'node:fs/promises'
+import { appendFile, mkdir, readdir, readFile, rename, stat as fsStat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { mergeItem, pruneItems, topItems, type MemoryItem, type MemoryKind } from './memscore.js'
 
@@ -478,6 +478,19 @@ export class MemoryStore {
         }
       }
       return result
+    } catch {
+      return []
+    }
+  }
+
+  /** 有记忆目录的会话 key（group:xxx / private:xxx），用于启动时没有活跃会话也能检查。 */
+  async chatKeys(): Promise<string[]> {
+    try {
+      const entries = await readdir(this.opts.root)
+      return entries
+        .map(name => /^(group|private)-(.+)$/.exec(name))
+        .filter((m): m is RegExpExecArray => m !== null)
+        .map(m => m[1] + ':' + m[2])
     } catch {
       return []
     }

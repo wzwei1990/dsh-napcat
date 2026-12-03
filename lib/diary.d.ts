@@ -23,5 +23,7 @@ export declare function parseDiaryTime(text: string): {
     hour: number;
     minute: number;
 };
-/** 是否到了每日回顾时间（小时匹配且分钟 >= 目标分钟；一天只跑一次由调用方记录）。 */
+/** 到点后的补触发窗口（分钟）：只容忍 tick/重启延迟，过了就不再补。 */
+export declare const DIARY_GRACE_MINUTES = 2;
+/** 是否到了每日回顾时间（只在目标分钟及其后 2 分钟内触发；一天一次由调用方记录）。 */
 export declare function isDiaryDue(now: Date, time: string): boolean;

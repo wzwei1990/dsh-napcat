@@ -60,3 +60,19 @@ test('日记 topics：解析、保存、注入', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('MemoryStore.chatKeys：从记忆目录反推会话 key', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-keys-'))
+  try {
+    const { MemoryStore } = await import('../lib/memory.js')
+    const store = new MemoryStore({ ctx: {}, root, spacePrefix: 'napcat-', backend: 'file', recentLimit: 10, injectRecent: 5, injectMaxChars: 1000, log: () => {} })
+    const { mkdir } = await import('node:fs/promises')
+    await mkdir(join(root, 'group-123'), { recursive: true })
+    await mkdir(join(root, 'private-456'), { recursive: true })
+    const keys = await store.chatKeys()
+    assert.ok(keys.includes('group:123'))
+    assert.ok(keys.includes('private:456'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

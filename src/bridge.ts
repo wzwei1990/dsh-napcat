@@ -1317,10 +1317,11 @@ export class Bridge {
     try {
       const today = this.localDate(now)
       const since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+      const keys = new Set<string>([...this.chats.keys(), ...(await this.mem.chatKeys())])
       const dueKey = today + '|' + this.opts.config.diaryTime
       if (this.diaryDueNotedKey !== dueKey) {
         this.diaryDueNotedKey = dueKey
-        this.opts.log('info', '每日回顾到点（' + this.opts.config.diaryTime + '），开始检查 ' + String(this.chats.size) + ' 个会话')
+        this.opts.log('info', '每日回顾到点（' + this.opts.config.diaryTime + '），开始检查 ' + String(keys.size) + ' 个会话')
       }
       const noteSkip = (key: string, reason: string, message: string): void => {
         const seen = this.diaryNoted.get(key)
@@ -1329,14 +1330,21 @@ export class Bridge {
         this.diaryNoted.set(key, stamp)
         this.opts.log('info', message)
       }
-      if (this.chats.size === 0) {
-        noteSkip('_global', 'no-chat', '每日回顾：当前没有活跃会话，跳过（等群里有人说话后会重新评估）')
+      if (keys.size === 0) {
+        noteSkip('_global', 'no-chat', '每日回顾：没有任何会话记忆，跳过')
         return
       }
       let reviewed = 0
       let skipped = 0
-      for (const [key, chat] of this.chats) {
+      for (const key of keys) {
         if (this.diaryAttempted.get(key) === today) continue
+        const chat = this.chats.get(key)
+        const ref = chat?.ref ?? this.chatRefFromKey(key)
+        if (ref === undefined) {
+          skipped += 1
+          noteSkip(key, 'no-ref', '每日回顾跳过 ' + key + '：取不到会话标识')
+          continue
+        }
         const rows = await this.mem.recentSince(key, since, 80)
         if (rows.length < 3) {
           skipped += 1
@@ -1352,7 +1360,7 @@ export class Bridge {
         }
         this.diaryAttempted.set(key, today)
         try {
-          await this.runDiaryReview(key, chat, rows, today, card.name)
+          await this.runDiaryReview(key, chat ?? { ref }, rows, today, card.name)
           reviewed += 1
         } catch (error) {
           this.opts.log('warn', '每日回顾失败 ' + key + ': ' + describe(error))
@@ -1364,7 +1372,7 @@ export class Bridge {
     }
   }
 
-  private async runDiaryReview(key: string, chat: ChatState, rows: readonly string[], today: string, cardName: string): Promise<void> {
+  private async runDiaryReview(key: string, chat: { ref: ChatRef; cwd?: string }, rows: readonly string[], today: string, cardName: string): Promise<void> {
     const cwd = chat.cwd ?? await this.cwdFor(chat.ref).catch(() => process.cwd())
     const handle = await this.openArchiveAgent(cwd, key, 'napcat-diary-')
     if (handle === undefined) return
