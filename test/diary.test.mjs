@@ -44,3 +44,12 @@ test('每日回顾时间：支持分钟，过点后当小时内仍触发', async
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 18, 40), '17:35'), false)
   assert.equal(isDiaryDue(new Date(2026, 11, 2, 23, 0), 'bad'), true)
 })
+
+test('每日回顾过滤：白名单外的群不进检查列表', async () => {
+  const { diaryKeyAllowed } = await import('../lib/diary.js')
+  assert.equal(diaryKeyAllowed('group:1', 'allowlist', ['1']), true)
+  assert.equal(diaryKeyAllowed('group:2', 'allowlist', ['1']), false)
+  assert.equal(diaryKeyAllowed('group:2', 'open', []), true)
+  assert.equal(diaryKeyAllowed('group:2', 'disabled', ['2']), false)
+  assert.equal(diaryKeyAllowed('private:3', 'allowlist', []), true)
+})

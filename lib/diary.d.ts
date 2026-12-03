@@ -27,3 +27,5 @@ export declare function parseDiaryTime(text: string): {
 export declare const DIARY_GRACE_MINUTES = 2;
 /** 是否到了每日回顾时间（只在目标分钟及其后 2 分钟内触发；一天一次由调用方记录）。 */
 export declare function isDiaryDue(now: Date, time: string): boolean;
+/** 每日回顾只处理策略允许的群：白名单外的旧记忆目录直接忽略。 */
+export declare function diaryKeyAllowed(key: string, groupPolicy: string, groupAllowFrom: readonly string[]): boolean;

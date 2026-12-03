@@ -80,3 +80,12 @@ export function isDiaryDue(now: Date, time: string): boolean {
   const passed = now.getMinutes() - minute
   return passed >= 0 && passed < DIARY_GRACE_MINUTES
 }
+
+/** 每日回顾只处理策略允许的群：白名单外的旧记忆目录直接忽略。 */
+export function diaryKeyAllowed(key: string, groupPolicy: string, groupAllowFrom: readonly string[]): boolean {
+  if (!key.startsWith('group:')) return true
+  const id = key.slice('group:'.length)
+  if (groupPolicy === 'disabled') return false
+  if (groupPolicy === 'allowlist') return groupAllowFrom.includes(id)
+  return true
+}

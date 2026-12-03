@@ -18,7 +18,7 @@ import { installModelSelection } from '@deepseek-ai/dsh-agent'
 
 import { collectCookieAlerts } from './cookiealert.js'
 import { PersonaStateStore, eventOf, renderPersonaState } from './personastate.js'
-import { buildDiaryPrompt, isDiaryDue, parseDiaryPayload } from './diary.js'
+import { buildDiaryPrompt, diaryKeyAllowed, isDiaryDue, parseDiaryPayload } from './diary.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
  *   0.2.1-rc.x → (agentCtx, selection)
@@ -1317,7 +1317,8 @@ export class Bridge {
     try {
       const today = this.localDate(now)
       const since = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-      const keys = new Set<string>([...this.chats.keys(), ...(await this.mem.chatKeys())])
+      const keys = new Set<string>([...this.chats.keys(), ...(await this.mem.chatKeys())]
+        .filter(key => diaryKeyAllowed(key, this.opts.config.groupPolicy, this.opts.config.groupAllowFrom)))
       const dueKey = today + '|' + this.opts.config.diaryTime
       if (this.diaryDueNotedKey !== dueKey) {
         this.diaryDueNotedKey = dueKey
