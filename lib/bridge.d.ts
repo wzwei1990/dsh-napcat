@@ -252,6 +252,8 @@ export declare class Bridge {
      * 检查逻辑与工具 bili_reply_check 共用同一个游标（谁查过都不会重复报）。
      */
     private replyNotifyTick;
+    /** 启动后维护：迁移记忆图、回顾补跑、连接参数预检。 */
+    private startupMaintenance;
     /** 日程到点：用她平时的语气提醒一句（不走主动发言的概率门）。 */
     private scheduleTick;
     private bumpChatSent;
@@ -426,6 +428,10 @@ export declare class Bridge {
         closeness: number;
         feel: string;
     } | undefined>;
+    /** 工具用：查看/添加/取消日程。 */
+    scheduleList(chatKey: string): Promise<string>;
+    scheduleAdd(chatKey: string, date: string, time: string, what: string): Promise<string>;
+    scheduleCancel(chatKey: string, date: string, time: string): Promise<string>;
     /** 工具用：写一篇日记（缺省今天）。 */
     personaWriteDiary(chatKey: string, text: string, date?: string): Promise<void>;
     /** 工具用：追加一条性格倾向。 */

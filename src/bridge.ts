@@ -20,7 +20,8 @@ import { collectCookieAlerts } from './cookiealert.js'
 import { PersonaStateStore, eventOf, renderPersonaState } from './personastate.js'
 import { UnifiedStore, renderEntities, type UnifiedMemory } from './unified.js'
 import { formatChatDetail, shortChatKey, type ChatIntervalDelta } from './heartbeat.js'
-import { buildDiaryPrompt, diaryKeyAllowed, isDiaryDue, parseDiaryPayload } from './diary.js'
+import { cleanupOldFiles } from './maintenance.js'
+import { buildDiaryPrompt, diaryKeyAllowed, isDiaryDue, parseDiaryPayload, parseDiaryTime } from './diary.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
  *   0.2.1-rc.x → (agentCtx, selection)
@@ -267,6 +268,7 @@ export class Bridge {
     // 每日回顾：每分钟看一眼，到 diaryHour 且今天没写过就跑一次
     this.diaryTimer = setInterval(() => { void this.diaryTick() }, 60_000)
     this.scheduleTimer = setInterval(() => { void this.scheduleTick() }, 60_000)
+    setTimeout(() => { void this.startupMaintenance() }, 15_000)
     // 运行心跳：即使什么也没发生，也每 N 分钟打一条状态摘要
     this.stats.startedAt = Date.now()
     this.stats.lastHeartbeatAt = Date.now()
@@ -760,6 +762,35 @@ export class Bridge {
     }
   }
 
+  /** 启动后维护：迁移记忆图、回顾补跑、连接参数预检。 */
+  private async startupMaintenance(): Promise<void> {
+    try {
+      const backend = this.opts.config.backends.find(item => item.id === this.opts.config.activeBackend)
+        ?? this.opts.config.backends[0]
+      const token = backend?.accessToken ?? this.opts.config.accessToken
+      if ((token ?? '').trim() === '') {
+        this.opts.log('warn', '启动检查：当前客户端 Access Token 为空，连接 NapCat 可能 401；请到设置页填写')
+      }
+      const card = this.currentPersonaCard().name
+      const keys = await this.mem.chatKeys()
+      for (const key of keys) {
+        try {
+          await this.unified.load(key, card)
+        } catch (error) {
+          this.opts.log('debug', '启动迁移失败 ' + key + ': ' + (error instanceof Error ? error.message : String(error)))
+        }
+      }
+      if (keys.length > 0) this.opts.log('info', '启动检查：已确认 ' + String(keys.length) + ' 个会话的记忆图')
+      // 媒体 TTL：只清 napcat-inbox/imgs 下 30 天前的缓存图，不碰记忆
+      const inbox = join(normalizePath(this.opts.config.workspacePath) || process.cwd(), 'napcat-inbox', 'imgs')
+      const removed = await cleanupOldFiles(inbox, 30 * 86_400_000)
+      if (removed > 0) this.opts.log('info', '媒体清理：删除 ' + String(removed) + ' 个 30 天前的缓存文件')
+      await this.diaryTick(true)
+    } catch (error) {
+      this.opts.log('warn', '启动维护失败: ' + (error instanceof Error ? error.message : String(error)))
+    }
+  }
+
   /** 日程到点：用她平时的语气提醒一句（不走主动发言的概率门）。 */
   private async scheduleTick(): Promise<void> {
     if (!this.opts.config.enabled || this.stopped) return
@@ -767,10 +798,20 @@ export class Bridge {
     const minutes = now.getHours() * 60 + now.getMinutes()
     if (inQuietHours(minutes, parseQuietHours(this.opts.config.proactiveQuietHours))) return
     const card = this.currentPersonaCard().name
-    for (const [key, chat] of this.chats) {
+    // 不只是活跃会话：重启后没人说话，也要能按已有 schedule.json 提醒
+    const keys = new Set<string>([...this.chats.keys(), ...(await this.mem.chatKeys())])
+    for (const key of keys) {
       try {
-        const due = await this.pstate.dueSchedule(key, card, now)
+        const due = await this.pstate.dueSchedule(key, card, now, 10)
         if (due === undefined) continue
+        const ref = this.chats.get(key)?.ref ?? this.chatRefFromKey(key)
+        if (ref === undefined) continue
+        if (ref.kind === 'group') {
+          const policy = this.opts.config.groupPolicy
+          const allowed = policy === 'open' || (policy === 'allowlist' && this.opts.config.groupAllowFrom.includes(ref.id))
+          if (!allowed) continue
+        }
+        const chat = this.chats.get(key) ?? await this.ensureChat(ref)
         const today = now.toISOString().slice(0, 10)
         await this.pstate.markScheduleFired(key, card, today, due.time)
         this.opts.log('info', '日程到点 ' + key + '：' + due.time + ' ' + due.what)
@@ -1379,11 +1420,17 @@ export class Bridge {
   }
 
   /** 每天 diaryHour 点：对当天有消息、且今天还没写日记的群跑一次轻量回顾。 */
-  private async diaryTick(): Promise<void> {
+  private async diaryTick(catchUp = false): Promise<void> {
     if (this.stopped || this.diaryRunning) return
     if (!this.opts.config.diaryReviewEnabled) return
     const now = new Date()
-    if (!isDiaryDue(now, this.opts.config.diaryTime)) return
+    if (catchUp) {
+      // 启动补跑：只补“今天已经过了回顾时间但还没写”的情况，不提前跑
+      const target = parseDiaryTime(this.opts.config.diaryTime)
+      if (now.getHours() * 60 + now.getMinutes() < target.hour * 60 + target.minute) return
+    } else if (!isDiaryDue(now, this.opts.config.diaryTime)) {
+      return
+    }
     this.diaryRunning = true
     try {
       const today = this.localDate(now)
@@ -1393,7 +1440,7 @@ export class Bridge {
       const dueKey = today + '|' + this.opts.config.diaryTime
       if (this.diaryDueNotedKey !== dueKey) {
         this.diaryDueNotedKey = dueKey
-        this.opts.log('info', '每日回顾到点（' + this.opts.config.diaryTime + '），开始检查 ' + String(keys.size) + ' 个会话')
+        this.opts.log('info', (catchUp ? '每日回顾启动补跑（' : '每日回顾到点（') + this.opts.config.diaryTime + '），开始检查 ' + String(keys.size) + ' 个会话')
       }
       const noteSkip = (key: string, reason: string, message: string): void => {
         const seen = this.diaryNoted.get(key)
@@ -1476,6 +1523,26 @@ export class Bridge {
       this.opts.log('warn', '每日回顾没产出合法 JSON ' + key + '，片段: ' + text.slice(0, 160).replace(/\s+/g, ' '))
       return
     }
+    // 模型漏了 know_updates：只重试一次，只补认识/关系，不重写日记
+    const mentioned = peopleNow.filter(person => payload.diary.includes(person.name) || person.aliases.some(alias => alias.length >= 2 && payload.diary.includes(alias)))
+    if (payload.diary !== '' && mentioned.length > 0 && payload.knowUpdates.length === 0) {
+      try {
+        const retryText = await this.collectArchiveOutput(sessionId, async () => {
+          await handle.agent.followup(createUserMessage({
+            content: [{ type: 'text', text: '上一次 know_updates 为空。请只输出 JSON：{"know_updates":[{"title":"人物名","content":"今天对他的新认识"}],"relations":[{"name":"人物名","closeness":0-5,"feel":"≤40字"}]}。日记里提到了：' + mentioned.map(person => person.name).join('、') + '。不要输出别的，不要重写日记。' }],
+            source: { kind: 'plugin:dsh-napcat' },
+          }))
+        }, 60_000)
+        const retry = retryText.trim() === '' ? undefined : parseDiaryPayload(retryText)
+        if (retry !== undefined) {
+          payload.knowUpdates.push(...retry.knowUpdates)
+          payload.relations.push(...retry.relations)
+          this.opts.log('info', '每日回顾 ' + key + '：补写认识 ' + String(retry.knowUpdates.length) + ' 条、关系 ' + String(retry.relations.length) + ' 条')
+        }
+      } catch (error) {
+        this.opts.log('warn', '每日回顾补写失败 ' + key + ': ' + (error instanceof Error ? error.message : String(error)))
+      }
+    }
     if (payload.diary !== '') await this.pstate.saveDiary(key, cardName, today, payload.diary)
     if (payload.self !== '') await this.pstate.saveSelf(key, cardName, payload.self)
     if (payload.topics.length > 0) await this.pstate.saveTopics(key, cardName, payload.topics)
@@ -1489,8 +1556,11 @@ export class Bridge {
       know_updates: payload.knowUpdates,
       relations: payload.relations,
     }, today, payload.diary)
-    // 诊断：日记里提到的人没有对应认识更新时，说明模型又漏了（提示词已要求至少 1 条）
-    const mentioned = peopleNow.filter(person => payload.diary.includes(person.name) || person.aliases.some(alias => alias.length >= 2 && payload.diary.includes(alias)))
+    for (const alias of payload.aliases) {
+      await this.unified.mergeAlias(key, cardName, alias.name, alias.alias)
+      this.opts.log('info', '每日回顾合并同一人 ' + key + '：' + alias.name + ' ← ' + alias.alias)
+    }
+    // 诊断：补写后仍为空
     if (payload.diary !== '' && mentioned.length > 0 && payload.knowUpdates.length === 0) {
       this.opts.log('warn', '每日回顾 ' + key + '：日记提到 ' + mentioned.map(person => person.name).join('/') + '，但 know_updates 为空')
     }
@@ -2918,6 +2988,35 @@ export class Bridge {
     const memory = await this.unified.load(chatKey, card)
     const person = this.unified.personOf(memory, name)
     return person === undefined ? undefined : { closeness: person.closeness, feel: person.feel }
+  }
+
+  /** 工具用：查看/添加/取消日程。 */
+  async scheduleList(chatKey: string): Promise<string> {
+    const card = this.currentPersonaCard().name
+    const today = new Date().toISOString().slice(0, 10)
+    const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+    const lines: string[] = []
+    for (const date of [today, tomorrow]) {
+      const items = await this.pstate.loadSchedule(chatKey, card, date)
+      lines.push(date + '：' + (items.length === 0 ? '（空）' : items.map(item => item.time + ' ' + item.what + (item.fired ? '（已提醒）' : '')).join('；')))
+    }
+    return lines.join('\n')
+  }
+
+  async scheduleAdd(chatKey: string, date: string, time: string, what: string): Promise<string> {
+    const card = this.currentPersonaCard().name
+    const items = await this.pstate.loadSchedule(chatKey, card, date)
+    items.push({ time, what, fired: false })
+    await this.pstate.saveSchedule(chatKey, card, date, items)
+    return '已添加日程：' + date + ' ' + time + ' ' + what
+  }
+
+  async scheduleCancel(chatKey: string, date: string, time: string): Promise<string> {
+    const card = this.currentPersonaCard().name
+    const items = await this.pstate.loadSchedule(chatKey, card, date)
+    const next = items.filter(item => item.time !== time)
+    await this.pstate.saveSchedule(chatKey, card, date, next)
+    return '已取消 ' + date + ' ' + time + ' 的日程（剩余 ' + String(next.length) + ' 条）'
   }
 
   /** 工具用：写一篇日记（缺省今天）。 */

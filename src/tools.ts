@@ -58,6 +58,10 @@ export interface ToolDeps {
   personaKnowRead?: (chatKey: string, title: string) => Promise<string>
   personaKnowWrite?: (chatKey: string, title: string, content: string) => Promise<void>
   personaRelation?: (chatKey: string, name: string) => Promise<{ closeness: number; feel: string } | undefined>
+  /** 日程查看/添加/取消 */
+  scheduleList?: (chatKey: string) => Promise<string>
+  scheduleAdd?: (chatKey: string, date: string, time: string, what: string) => Promise<string>
+  scheduleCancel?: (chatKey: string, date: string, time: string) => Promise<string>
   /** 原文检索：群消息/日记/记忆图 */
   memorySearch?: (chatKey: string, query: string) => Promise<string>
   /** 可用人物卡列表（内置 + persona 目录） */
@@ -213,6 +217,35 @@ export function registerTools(
       }
       const data = await conn.call<unknown>(input.action, params)
       return JSON.stringify(data ?? null, null, 2)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'napcat_schedule',
+    description: '查看/添加/取消机器人的日程。action=list 查看今天和明天；add 需要 date/time/what；cancel 需要 date/time。',
+    parameters: {
+      action: { type: 'string', required: true, description: 'list / add / cancel' },
+      date: { type: 'string', description: 'YYYY-MM-DD，add/cancel 必填' },
+      time: { type: 'string', description: 'HH:MM，add/cancel 必填' },
+      what: { type: 'string', description: 'add 时做什么' },
+      chat_id: { type: 'string', description: '会话：private:<QQ号> 或 group:<群号>；省略=当前会话' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async (args, exec) => {
+      const input = args as { action: string; date?: string; time?: string; what?: string; chat_id?: string }
+      const target = resolveChat(input.chat_id, exec)
+      const key = target.kind + ':' + target.id
+      if (input.action === 'list') return await (deps.scheduleList?.(key) ?? Promise.resolve('日程未接入'))
+      const date = String(input.date ?? '').trim()
+      const time = String(input.time ?? '').trim()
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)) throw new Error('date/time 格式不对')
+      if (input.action === 'add') {
+        if ((input.what ?? '').trim() === '') throw new Error('what 不能为空')
+        return await deps.scheduleAdd!(key, date, time, input.what!.trim())
+      }
+      if (input.action === 'cancel') return await deps.scheduleCancel!(key, date, time)
+      throw new Error('action 只能是 list/add/cancel')
     },
   }))
 

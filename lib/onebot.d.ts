@@ -37,6 +37,7 @@ export declare class OneBotConnection {
     private attempts;
     private stopped;
     private reconnectTimer;
+    private authWarnedAt;
     /** 上一次连接错误（用于把"为什么没连上"合并进一条日志）。 */
     private lastError;
     /** url 为空的提示只打一次。 */

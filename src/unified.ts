@@ -11,6 +11,7 @@
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { slugOf } from './paths.js'
+import { acquireFileLock } from './maintenance.js'
 
 export type FactKind = 'glossary' | 'setting' | 'preference' | 'style' | 'todo' | 'event'
 
@@ -208,8 +209,14 @@ export class UnifiedStore {
     const dir = this.dir(chatKey, card)
     await mkdir(dir, { recursive: true })
     const path = this.file(chatKey, card)
-    await writeFile(path + '.tmp', JSON.stringify(memory, null, 2), 'utf8')
-    await rename(path + '.tmp', path)
+    // 进程内已有队列；这里再加跨进程锁，避免两个 DSH 实例互相覆盖
+    const lock = await acquireFileLock(path, 3000)
+    try {
+      await writeFile(path + '.tmp', JSON.stringify(memory, null, 2), 'utf8')
+      await rename(path + '.tmp', path)
+    } finally {
+      await lock?.release()
+    }
   }
 
   /** 从旧文件一次性迁移：items + summary + people + know + relations + space。 */
@@ -427,7 +434,9 @@ export class UnifiedStore {
       this.putPerson(memory, rel.name, { closeness: rel.closeness, feel: rel.feel })
     }
     for (const update of payload.know_updates ?? []) {
-      const person = this.findPerson(memory, update.title)
+      // 模型常把事件塞进标题（「顿顿·资源站又加一个」）；按分隔符取前缀再匹配人物
+      const base = update.title.split(/[·:：\-—]/)[0]?.trim() ?? update.title
+      const person = this.findPerson(memory, update.title) ?? this.findPerson(memory, base)
       if (person !== undefined) person.understanding = update.content.trim().slice(0, TEXT_LIMIT)
       else this.putTopic(memory, update.title, update.content)
     }
@@ -444,6 +453,37 @@ export class UnifiedStore {
     }
     await this.save(chatKey, card, memory)
     return memory
+    })
+  }
+
+  /** AI 确认的同一人：把 alias 记录合并进 name，并迁移 link。 */
+  async mergeAlias(chatKey: string, card: string, name: string, alias: string): Promise<void> {
+    await this.withLock(chatKey, card, async () => {
+      const memory = await this.loadUnlocked(chatKey, card)
+      const canonical = this.findPerson(memory, name)
+      const other = this.findPerson(memory, alias)
+      if (canonical === undefined || other === undefined || canonical.name === other.name) {
+        if (canonical !== undefined && canonical.name !== alias) {
+          canonical.aliases = [...new Set([...canonical.aliases, alias])].slice(0, 8)
+          await this.save(chatKey, card, memory)
+        }
+        return
+      }
+      canonical.aliases = [...new Set([...canonical.aliases, other.name, ...other.aliases, alias])].filter(item => item !== canonical.name).slice(0, 8)
+      if (canonical.role === '') canonical.role = other.role
+      if (canonical.understanding === '') canonical.understanding = other.understanding
+      canonical.closeness = Math.max(canonical.closeness, other.closeness)
+      if (other.feel !== '') canonical.feel = other.feel
+      canonical.lastAt = Math.max(canonical.lastAt, other.lastAt)
+      delete memory.entities['person:' + other.name]
+      const from = 'person:' + other.name
+      const to = 'person:' + canonical.name
+      memory.links = memory.links.map(link => ({
+        ...link,
+        from: link.from === from ? to : link.from,
+        to: link.to === from ? to : link.to,
+      }))
+      await this.save(chatKey, card, memory)
     })
   }
 

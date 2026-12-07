@@ -81,3 +81,10 @@ test('每日回顾：解析 schedule（非法时间丢弃）', async () => {
   const prompt = buildDiaryPrompt({ chatKey: 'group:1', cardName: '大龙虾', today: '2026-12-07', self: '', lastDiaries: [], transcript: ['x'] })
   assert.ok(prompt.includes('schedule'))
 })
+
+test('每日回顾：解析 AI 确认的 aliases', async () => {
+  const { parseDiaryPayload, buildDiaryPrompt } = await import('../lib/diary.js')
+  const parsed = parseDiaryPayload(JSON.stringify({ diary: 'a', self: '', topics: [], life: [], schedule: [], aliases: [{ name: '老灯', alias: '灯忠贤' }], know_updates: [], relations: [] }))
+  assert.deepEqual(parsed.aliases, [{ name: '老灯', alias: '灯忠贤' }])
+  assert.ok(buildDiaryPrompt({ chatKey: 'g:1', cardName: 'x', today: '2026-12-07', self: '', lastDiaries: [], transcript: ['x'] }).includes('aliases'))
+})

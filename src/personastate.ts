@@ -271,7 +271,7 @@ export class PersonaStateStore {
     await writeFile(join(dir, 'schedule.json'), JSON.stringify(raw), 'utf8')
   }
 
-  async dueSchedule(chatKey: string, card: string, now = new Date()): Promise<{ time: string; what: string } | undefined> {
+  async dueSchedule(chatKey: string, card: string, now = new Date(), windowMinutes = 2): Promise<{ time: string; what: string } | undefined> {
     const today = now.toISOString().slice(0, 10)
     const minutes = now.getHours() * 60 + now.getMinutes()
     const items = await this.loadSchedule(chatKey, card, today)
@@ -280,7 +280,7 @@ export class PersonaStateStore {
       const match = /^([0-9]{1,2}):([0-9]{2})$/.exec(item.time)
       if (match === null) return false
       const due = Number(match[1]) * 60 + Number(match[2])
-      return minutes >= due && minutes < due + 2
+      return minutes >= due && minutes < due + Math.max(1, windowMinutes)
     })
   }
 

@@ -33,6 +33,10 @@ export interface DiaryPayload {
         time: string;
         what: string;
     }>;
+    aliases: Array<{
+        name: string;
+        alias: string;
+    }>;
     knowUpdates: Array<{
         title: string;
         content: string;

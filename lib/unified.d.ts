@@ -114,6 +114,8 @@ export declare class UnifiedStore {
     applyArchive(chatKey: string, card: string, payload: ArchiveLike, eventDays?: number): Promise<UnifiedMemory>;
     /** 每日回顾落盘：理解/关系/话题，并把日记提到的人记成 link。 */
     applyDiary(chatKey: string, card: string, payload: DiaryLike, diaryDate: string, diaryText?: string): Promise<UnifiedMemory>;
+    /** AI 确认的同一人：把 alias 记录合并进 name，并迁移 link。 */
+    mergeAlias(chatKey: string, card: string, name: string, alias: string): Promise<void>;
     /** 工具直接写：人物理解 / 关系 / 话题。 */
     setUnderstanding(chatKey: string, card: string, name: string, text: string): Promise<void>;
     setRelation(chatKey: string, card: string, name: string, closeness: number, feel: string): Promise<void>;

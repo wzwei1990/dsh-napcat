@@ -52,6 +52,10 @@ export interface ToolDeps {
         closeness: number;
         feel: string;
     } | undefined>;
+    /** 日程查看/添加/取消 */
+    scheduleList?: (chatKey: string) => Promise<string>;
+    scheduleAdd?: (chatKey: string, date: string, time: string, what: string) => Promise<string>;
+    scheduleCancel?: (chatKey: string, date: string, time: string) => Promise<string>;
     /** 原文检索：群消息/日记/记忆图 */
     memorySearch?: (chatKey: string, query: string) => Promise<string>;
     /** 可用人物卡列表（内置 + persona 目录） */

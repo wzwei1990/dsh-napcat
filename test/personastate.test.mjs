@@ -170,3 +170,20 @@ test('日程：到点命中、触发后不再重复', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('日程：启动补触发窗口可放宽到 10 分钟', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-schedule-window-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    const now = new Date()
+    const past = new Date(now.getTime() - 6 * 60_000)
+    const today = now.toISOString().slice(0, 10)
+    const hh = String(past.getHours()).padStart(2, '0')
+    const mm = String(past.getMinutes()).padStart(2, '0')
+    await store.saveSchedule('group:1', '大肥鱼', today, [{ time: hh + ':' + mm, what: '补提醒' }])
+    assert.equal(await store.dueSchedule('group:1', '大肥鱼', now, 2), undefined)
+    assert.ok(await store.dueSchedule('group:1', '大肥鱼', now, 10) !== undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

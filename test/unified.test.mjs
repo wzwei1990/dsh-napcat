@@ -162,3 +162,19 @@ test('心跳：两个群的增量分开显示', async () => {
   assert.ok(text.includes('1103089802 收3'))
   assert.ok(text.includes('私聊123 收2/发1'))
 })
+
+test('AI 确认别名：合并同一人并迁移 link', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-merge-'))
+  try {
+    const store = new UnifiedStore(root)
+    await store.applyArchive('group:1', '大肥鱼', { people: [{ name: '老灯', style: '爱接梗' }, { name: '灯忠贤', style: '收藏夹厚' }] })
+    await store.mergeAlias('group:1', '大肥鱼', '老灯', '灯忠贤')
+    const memory = await store.load('group:1', '大肥鱼')
+    const people = Object.values(memory.entities).filter(entity => entity.type === 'person')
+    assert.equal(people.length, 1)
+    assert.equal(people[0].name, '老灯')
+    assert.ok(people[0].aliases.includes('灯忠贤'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

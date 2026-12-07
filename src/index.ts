@@ -12,7 +12,9 @@ import type { Context } from '@deepseek-ai/cordis'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
+import { appendFile, mkdir, stat } from 'node:fs/promises'
 import { Bridge } from './bridge.js'
+import { rotateLogFile } from './maintenance.js'
 import { Config, backendOf, resolveConfig } from './config.js'
 import type { Config as ConfigShape } from './config.js'
 import { OneBotConnection, type LogLevel } from './onebot.js'
@@ -35,11 +37,27 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
   // volatile 字段可能没有 schema 默认值，统一用内置默认值补齐
   const config = resolveConfig(rawConfig)
   const threshold = LEVEL_RANK[config.logLevel] ?? 1
+  const logFile = join(homedir(), '.dsh', 'dsh-napcat', 'logs', 'napcat.log')
+  let lastRotateAt = 0
+  const writeLog = async (line: string): Promise<void> => {
+    try {
+      await mkdir(join(homedir(), '.dsh', 'dsh-napcat', 'logs'), { recursive: true })
+      await appendFile(logFile, line + '\n', 'utf8')
+      if (Date.now() - lastRotateAt > 5 * 60_000) {
+        lastRotateAt = Date.now()
+        const info = await stat(logFile).catch(() => undefined)
+        if (info !== undefined && info.size > 5 * 1024 * 1024) await rotateLogFile(logFile, 5 * 1024 * 1024, 3)
+      }
+    } catch {
+      // 文件日志失败不影响控制台
+    }
+  }
   const log = (level: LogLevel, message: string): void => {
     if ((LEVEL_RANK[level] ?? 1) < threshold) return
     const line = '[dsh-napcat] ' + message
     if (level === 'warn') console.warn(line)
     else console.log(line)
+    void writeLog(new Date().toISOString() + ' ' + level + ' ' + line)
   }
 
   // 连接与桥互相引用，先用一个可替换的事件入口打断循环。
@@ -123,6 +141,9 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
   personaKnowWrite: (chatKey: string, title: string, content: string) => bridge.personaKnowWrite(chatKey, title, content),
   personaRelation: (chatKey: string, name: string) => bridge.personaRelation(chatKey, name),
   memorySearch: (chatKey: string, query: string) => bridge.memorySearch(chatKey, query),
+  scheduleList: (chatKey: string) => bridge.scheduleList(chatKey),
+  scheduleAdd: (chatKey: string, date: string, time: string, what: string) => bridge.scheduleAdd(chatKey, date, time, what),
+  scheduleCancel: (chatKey: string, date: string, time: string) => bridge.scheduleCancel(chatKey, date, time),
   })
 
   // 设置页「发一条测试语音」：给指定/最近的会话发一条语音（用户在 QQ 里听得到才算通）

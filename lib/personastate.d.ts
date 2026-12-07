@@ -55,7 +55,7 @@ export declare class PersonaStateStore {
         what: string;
         fired?: boolean;
     }>): Promise<void>;
-    dueSchedule(chatKey: string, card: string, now?: Date): Promise<{
+    dueSchedule(chatKey: string, card: string, now?: Date, windowMinutes?: number): Promise<{
         time: string;
         what: string;
     } | undefined>;
