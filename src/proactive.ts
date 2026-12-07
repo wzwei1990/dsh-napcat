@@ -287,6 +287,8 @@ export function decide(input: {
   quietRanges?: ReadonlyArray<[number, number]>
   /** 人格状态：心情/精力影响主动意愿（不影响内容） */
   mood?: { mood: number; energy: number }
+  /** 关系：最近说话的人里最熟/情绪最明显的一个 */
+  relation?: { closeness: number; feel: string }
 }): Decision {
   const { now, options, state } = input
   const random = input.random ?? Math.random
@@ -304,6 +306,16 @@ export function decide(input: {
   const mood = input.mood
   const rateFactor = mood === undefined ? 1 : mood.energy <= 2 ? 0.6 : mood.mood >= 4 ? 1.2 : mood.mood <= 2 ? 0.8 : 1
   const cooldownExtra = mood === undefined ? 0 : mood.energy <= 2 ? 5 : 0
+  // 关系修正：熟人/情绪明显的人在场时更愿意接话；不熟的人在场略收着
+  const relationBoost = input.relation === undefined
+    ? 1
+    : /怼|难过|烦|生气|不开心|委屈|吵架/.test(input.relation.feel)
+      ? 1.25
+      : input.relation.closeness >= 4
+        ? 1.15
+        : input.relation.closeness <= 1
+          ? 0.9
+          : 1
   const cooldownMinutes = Math.max(tier?.cooldownMinutes ?? 0, options.cooldownMinutes) + cooldownExtra
   const capPerHour = tier?.capPerHour ?? maxPerHourOf(options)
 
@@ -355,7 +367,7 @@ export function decide(input: {
   if (baseRate <= 0) return { send: false, reason: 'rate-zero' }
   // 没开热量自适应时保留旧的"聊得越热闹机会越多"（1~3 倍）
   const boost = scaling ? 1 : Math.min(3, Math.max(1, 1 + input.recentOthers / 8))
-  const effectiveRate = baseRate * boost * skipBackoffFactor(state.skipStreak) * rateFactor
+  const effectiveRate = baseRate * boost * skipBackoffFactor(state.skipStreak) * rateFactor * relationBoost
   const probability = poissonHit(effectiveRate, elapsed)
   const diag = { effectiveRate, effectiveCooldown: cooldownMinutes }
   return random() < probability ? { send: true, reason: 'poisson', ...diag } : { send: false, reason: 'poisson-miss', ...diag }

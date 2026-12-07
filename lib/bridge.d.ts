@@ -181,6 +181,7 @@ export declare class Bridge {
     private replyTimer;
     private cookieHealthTimer;
     private diaryTimer;
+    private scheduleTimer;
     private diaryRunning;
     private readonly diaryAttempted;
     /** 每天/每种跳过原因只提示一次，避免整点内每分钟刷屏 */
@@ -251,6 +252,8 @@ export declare class Bridge {
      * 检查逻辑与工具 bili_reply_check 共用同一个游标（谁查过都不会重复报）。
      */
     private replyNotifyTick;
+    /** 日程到点：用她平时的语气提醒一句（不走主动发言的概率门）。 */
+    private scheduleTick;
     private bumpChatSent;
     private heartbeatTick;
     /**

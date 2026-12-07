@@ -162,4 +162,9 @@ export declare function decide(input: {
         mood: number;
         energy: number;
     };
+    /** 关系：最近说话的人里最熟/情绪最明显的一个 */
+    relation?: {
+        closeness: number;
+        feel: string;
+    };
 }): Decision;

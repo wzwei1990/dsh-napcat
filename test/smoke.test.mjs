@@ -1970,3 +1970,21 @@ test('主动发言：精力低时冷却内更早被挡住', async () => {
   const result = decide({ now, minuteOfDay: 720, options, state, recentOthers: 6, lastMessageAt: now - 10_000, mood: { mood: 3, energy: 1 } })
   assert.equal(result.reason, 'cooldown')
 })
+
+test('主动发言：关系驱动（熟人提升、不熟收敛、负面情绪最高）', async () => {
+  const { decide } = await import('../lib/proactive.js')
+  const now = 1_000_000_000
+  const base = {
+    now, minuteOfDay: 720,
+    options: { enabled: true, ratePerHour: 3, cooldownMinutes: 10, quietHours: '', hotMessages: 1, freshSeconds: 300, heatScaling: false },
+    state: { lastConsiderAt: now - 60_000, lastSpokeAt: 0, sentAt: [], skipStreak: 0 },
+    recentOthers: 6, lastMessageAt: now - 10_000, random: () => 0.99,
+  }
+  const plain = decide(base)
+  const close = decide({ ...base, relation: { closeness: 4, feel: '一起打本' } })
+  const distant = decide({ ...base, relation: { closeness: 0.5, feel: '' } })
+  const upset = decide({ ...base, relation: { closeness: 2, feel: '刚被怼了，难过' } })
+  assert.ok(close.effectiveRate > plain.effectiveRate)
+  assert.ok(distant.effectiveRate < plain.effectiveRate)
+  assert.ok(upset.effectiveRate > plain.effectiveRate)
+})

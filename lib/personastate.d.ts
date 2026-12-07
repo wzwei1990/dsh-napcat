@@ -15,6 +15,12 @@ export interface PersonaState {
     topics: string[];
     /** 她自己的生活线：明天打算做的事 */
     life: string[];
+    /** 今天的日程（到点提醒用） */
+    schedule: Array<{
+        time: string;
+        what: string;
+        fired?: boolean;
+    }>;
 }
 export interface PersonaStateOptions {
     root: string;
@@ -39,6 +45,21 @@ export declare class PersonaStateStore {
     saveMood(chatKey: string, card: string, mood: MoodState): Promise<void>;
     saveSelf(chatKey: string, card: string, text: string): Promise<void>;
     saveDiary(chatKey: string, card: string, date: string, text: string): Promise<void>;
+    loadSchedule(chatKey: string, card: string, date: string): Promise<Array<{
+        time: string;
+        what: string;
+        fired: boolean;
+    }>>;
+    saveSchedule(chatKey: string, card: string, date: string, items: ReadonlyArray<{
+        time: string;
+        what: string;
+        fired?: boolean;
+    }>): Promise<void>;
+    dueSchedule(chatKey: string, card: string, now?: Date): Promise<{
+        time: string;
+        what: string;
+    } | undefined>;
+    markScheduleFired(chatKey: string, card: string, date: string, time: string): Promise<void>;
     saveLife(chatKey: string, card: string, life: readonly string[]): Promise<void>;
     saveTopics(chatKey: string, card: string, topics: readonly string[], date?: string): Promise<void>;
     /** 原文检索：在日记里按关键词找。 */

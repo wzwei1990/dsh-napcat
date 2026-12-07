@@ -29,6 +29,10 @@ export interface DiaryPayload {
     self: string;
     topics: string[];
     life: string[];
+    schedule: Array<{
+        time: string;
+        what: string;
+    }>;
     knowUpdates: Array<{
         title: string;
         content: string;

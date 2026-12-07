@@ -266,6 +266,7 @@ export class Bridge {
     this.cookieHealthTimer = setInterval(() => { void this.cookieHealthTick() }, 60_000)
     // 每日回顾：每分钟看一眼，到 diaryHour 且今天没写过就跑一次
     this.diaryTimer = setInterval(() => { void this.diaryTick() }, 60_000)
+    this.scheduleTimer = setInterval(() => { void this.scheduleTick() }, 60_000)
     // 运行心跳：即使什么也没发生，也每 N 分钟打一条状态摘要
     this.stats.startedAt = Date.now()
     this.stats.lastHeartbeatAt = Date.now()
@@ -512,6 +513,7 @@ export class Bridge {
   private replyTimer: ReturnType<typeof setInterval> | undefined
   private cookieHealthTimer: ReturnType<typeof setInterval> | undefined
   private diaryTimer: ReturnType<typeof setInterval> | undefined
+  private scheduleTimer: ReturnType<typeof setInterval> | undefined
   private diaryRunning = false
   private readonly diaryAttempted = new Map<string, string>()
   /** 每天/每种跳过原因只提示一次，避免整点内每分钟刷屏 */
@@ -758,6 +760,30 @@ export class Bridge {
     }
   }
 
+  /** 日程到点：用她平时的语气提醒一句（不走主动发言的概率门）。 */
+  private async scheduleTick(): Promise<void> {
+    if (!this.opts.config.enabled || this.stopped) return
+    const now = new Date()
+    const minutes = now.getHours() * 60 + now.getMinutes()
+    if (inQuietHours(minutes, parseQuietHours(this.opts.config.proactiveQuietHours))) return
+    const card = this.currentPersonaCard().name
+    for (const [key, chat] of this.chats) {
+      try {
+        const due = await this.pstate.dueSchedule(key, card, now)
+        if (due === undefined) continue
+        const today = now.toISOString().slice(0, 10)
+        await this.pstate.markScheduleFired(key, card, today, due.time)
+        this.opts.log('info', '日程到点 ' + key + '：' + due.time + ' ' + due.what)
+        void this.dispatch(chat,
+          '[日程提醒] 现在 ' + due.time + '，你之前计划：' + due.what + '。'
+          + '用你平时在群里的语气提一句（1~2 句，不要像闹钟客服，不要解释这是日程）；'
+          + '如果此刻不想说，就回 __SKIP__。', [], [])
+      } catch (error) {
+        this.opts.log('debug', '日程检查失败 ' + key + ': ' + (error instanceof Error ? error.message : String(error)))
+      }
+    }
+  }
+
   private bumpChatSent(key: string): void {
     const stat = this.chatStats.get(key) ?? { group: 0, priv: 0, sent: 0, eval: 0, proactiveSent: 0, lastAt: 0 }
     stat.sent += 1
@@ -967,6 +993,20 @@ export class Bridge {
     } catch {
       proactiveMood = undefined
     }
+    let proactiveRelation: { closeness: number; feel: string } | undefined
+    try {
+      const senders = new Set((this.recentMsgs.get(ref.key) ?? []).slice(-10).map(item => item.sender).filter(name => name !== ''))
+      const memory = await this.unified.load(ref.key, this.currentPersonaCard().name)
+      const people = this.unified.entitiesOf(memory).filter((entity): entity is import('./unified.js').PersonEntity => entity.type === 'person')
+      const hit = people.filter(person => senders.has(person.name) || person.aliases.some(alias => senders.has(alias)))
+      if (hit.length > 0) {
+        const negative = hit.find(person => /怼|难过|烦|生气|不开心|委屈|吵架/.test(person.feel))
+        const chosen = negative ?? hit.reduce((best, person) => person.closeness > best.closeness ? person : best)
+        proactiveRelation = { closeness: chosen.closeness, feel: chosen.feel }
+      }
+    } catch {
+      proactiveRelation = undefined
+    }
     const decision = decide({
       now,
       minuteOfDay: local.getHours() * 60 + local.getMinutes(),
@@ -978,6 +1018,7 @@ export class Bridge {
       heat,
       quietRanges: parseQuietHours(cfg.proactiveQuietHours),
       ...(proactiveMood === undefined ? {} : { mood: proactiveMood }),
+      ...(proactiveRelation === undefined ? {} : { relation: proactiveRelation }),
     })
     // 评估记账：心跳里能看到"到底有没有在跑、最后一次为什么没发"
     this.stats.proactiveEvalCount += 1
@@ -1439,12 +1480,24 @@ export class Bridge {
     if (payload.self !== '') await this.pstate.saveSelf(key, cardName, payload.self)
     if (payload.topics.length > 0) await this.pstate.saveTopics(key, cardName, payload.topics)
     if (payload.life.length > 0) await this.pstate.saveLife(key, cardName, payload.life)
+    if (payload.schedule.length > 0) {
+      const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10)
+      await this.pstate.saveSchedule(key, cardName, tomorrow, payload.schedule)
+    }
     await this.unified.applyDiary(key, cardName, {
       topics: payload.topics,
       know_updates: payload.knowUpdates,
       relations: payload.relations,
     }, today, payload.diary)
-    this.opts.log('info', '每日回顾完成 ' + key + '（日记 ' + String(payload.diary.length) + ' 字' + (payload.self === '' ? '' : '，self 已更新') + '）')
+    // 诊断：日记里提到的人没有对应认识更新时，说明模型又漏了（提示词已要求至少 1 条）
+    const mentioned = peopleNow.filter(person => payload.diary.includes(person.name) || person.aliases.some(alias => alias.length >= 2 && payload.diary.includes(alias)))
+    if (payload.diary !== '' && mentioned.length > 0 && payload.knowUpdates.length === 0) {
+      this.opts.log('warn', '每日回顾 ' + key + '：日记提到 ' + mentioned.map(person => person.name).join('/') + '，但 know_updates 为空')
+    }
+    this.opts.log('info', '每日回顾完成 ' + key + '（日记 ' + String(payload.diary.length) + ' 字'
+      + '，认识更新 ' + String(payload.knowUpdates.length) + ' 条'
+      + '，关系更新 ' + String(payload.relations.length) + ' 条'
+      + (payload.self === '' ? '' : '，self 已更新') + '）')
   }
 
   private async openArchiveAgent(cwd: string, sessionKey: string, prefix = 'napcat-archive-'): Promise<{ agent: Agent; dispose(): Promise<void> } | undefined> {

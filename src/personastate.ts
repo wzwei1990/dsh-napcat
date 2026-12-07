@@ -25,6 +25,8 @@ export interface PersonaState {
   topics: string[]
   /** 她自己的生活线：明天打算做的事 */
   life: string[]
+  /** 今天的日程（到点提醒用） */
+  schedule: Array<{ time: string; what: string; fired?: boolean }>
 }
 
 export interface PersonaStateOptions {
@@ -123,6 +125,10 @@ export function renderPersonaState(state: PersonaState, maxChars = 800, options:
   if (life.length > 0) {
     blocks.push('【你最近想做的事】' + life.slice(0, 3).join('；'))
   }
+  const schedule = state.schedule ?? []
+  if (schedule.length > 0) {
+    blocks.push('【你今天的安排】' + schedule.map(item => item.time + ' ' + item.what).join('；'))
+  }
   const text = blocks.join('\n')
   return text.length > maxChars ? text.slice(0, maxChars) + '…' : text
 }
@@ -166,6 +172,21 @@ export class PersonaStateStore {
       mood.mood = Math.round(drift(mood.mood, BASE_MOOD) * 10) / 10
       mood.energy = Math.round(drift(mood.energy, BASE_ENERGY) * 10) / 10
     }
+    let schedule: Array<{ time: string; what: string; fired?: boolean }> = []
+    try {
+      const raw = JSON.parse(await this.readText(join(dir, 'schedule.json'))) as Record<string, unknown>
+      const items = raw[new Date().toISOString().slice(0, 10)]
+      if (Array.isArray(items)) {
+        schedule = items.flatMap(item => {
+          if (item === null || typeof item !== 'object') return []
+          const time = typeof (item as { time?: unknown }).time === 'string' ? (item as { time: string }).time : ''
+          const what = typeof (item as { what?: unknown }).what === 'string' ? (item as { what: string }).what : ''
+          return time === '' || what === '' ? [] : [{ time, what, ...(item as { fired?: boolean }).fired === true ? { fired: true } : {} }]
+        })
+      }
+    } catch {
+      schedule = []
+    }
     let life: string[] = []
     try {
       const raw = JSON.parse(await this.readText(join(dir, 'life.json'))) as unknown
@@ -197,7 +218,7 @@ export class PersonaStateStore {
     } catch {
       diaries = []
     }
-    return { self, mood, diaries, topics, life }
+    return { self, mood, diaries, topics, life, schedule }
   }
 
   async saveMood(chatKey: string, card: string, mood: MoodState): Promise<void> {
@@ -219,6 +240,54 @@ export class PersonaStateStore {
     await mkdir(dir, { recursive: true })
     const safe = /^\d{4}-\d{2}-\d{2}$/.test(date) ? date : new Date().toISOString().slice(0, 10)
     await writeFile(join(dir, safe + '.md'), text.trim().slice(0, 600) + '\n', 'utf8')
+  }
+
+  async loadSchedule(chatKey: string, card: string, date: string): Promise<Array<{ time: string; what: string; fired: boolean }>> {
+    try {
+      const raw = JSON.parse(await this.readText(join(this.dir(chatKey, card), 'schedule.json'))) as Record<string, unknown>
+      const items = raw[date]
+      if (!Array.isArray(items)) return []
+      return items.flatMap(item => {
+        if (item === null || typeof item !== 'object') return []
+        const time = typeof (item as { time?: unknown }).time === 'string' ? (item as { time: string }).time : ''
+        const what = typeof (item as { what?: unknown }).what === 'string' ? (item as { what: string }).what : ''
+        return time === '' || what === '' ? [] : [{ time, what, fired: (item as { fired?: boolean }).fired === true }]
+      })
+    } catch {
+      return []
+    }
+  }
+
+  async saveSchedule(chatKey: string, card: string, date: string, items: ReadonlyArray<{ time: string; what: string; fired?: boolean }>): Promise<void> {
+    const dir = this.dir(chatKey, card)
+    await mkdir(dir, { recursive: true })
+    let raw: Record<string, unknown> = {}
+    try {
+      raw = JSON.parse(await this.readText(join(dir, 'schedule.json'))) as Record<string, unknown>
+    } catch {
+      raw = {}
+    }
+    raw[date] = items.map(item => ({ time: item.time, what: item.what, fired: item.fired === true }))
+    await writeFile(join(dir, 'schedule.json'), JSON.stringify(raw), 'utf8')
+  }
+
+  async dueSchedule(chatKey: string, card: string, now = new Date()): Promise<{ time: string; what: string } | undefined> {
+    const today = now.toISOString().slice(0, 10)
+    const minutes = now.getHours() * 60 + now.getMinutes()
+    const items = await this.loadSchedule(chatKey, card, today)
+    return items.find(item => {
+      if (item.fired) return false
+      const match = /^([0-9]{1,2}):([0-9]{2})$/.exec(item.time)
+      if (match === null) return false
+      const due = Number(match[1]) * 60 + Number(match[2])
+      return minutes >= due && minutes < due + 2
+    })
+  }
+
+  async markScheduleFired(chatKey: string, card: string, date: string, time: string): Promise<void> {
+    const items = await this.loadSchedule(chatKey, card, date)
+    const next = items.map(item => item.time === time ? { ...item, fired: true } : item)
+    await this.saveSchedule(chatKey, card, date, next)
   }
 
   async saveLife(chatKey: string, card: string, life: readonly string[]): Promise<void> {

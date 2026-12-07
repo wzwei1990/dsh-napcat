@@ -39,9 +39,10 @@ export function buildDiaryPrompt(input: DiaryPromptInput): string {
     '3. 不要写手机号、地址、密钥等敏感信息。',
     '4. topics：可选，1~3 条「明天想聊/想问他」的具体话题（每条 ≤30 字）；没有就空数组。不要写泛泛的“聊聊近况”。',
     '4b. life：可选，1~3 条你自己明天打算做的事（生活线，不是聊天话题），如「把绝区零支线打完」「补两集番」；没有就空数组。',
-    '5. know_updates：可选，最多 3 条；需要新建或更新对某个人/某件事的认识时给出 {title, content}，content ≤150 字；没有就空数组。',
-    '6. relations：可选，最多 5 条；只有关系/态度确实变化时给出 {name, closeness(0-5), feel(≤40 字)}；没有就空数组。',
-    '7. 输出格式：{"diary":"...","self":"...","topics":["..."],"life":[],"know_updates":[],"relations":[]}',
+    '4c. schedule：可选，1~3 条**明天**的时间安排，格式 {"time":"HH:MM","what":"做什么"}；只写你真打算做的，不要编；没有就空数组。',
+    '5. know_updates：最多 3 条；**只要 diary 里写到了具体的人，就至少给 1 条对应更新** {title, content}，content ≤150 字。只有 diary 完全没提到具体的人时才可以空数组。',
+    '6. relations：最多 5 条；**今天和某人有明显互动（被夸/被怼/一起玩/求助/吵架）就至少给 1 条** {name, closeness(0-5), feel(≤40 字)}。完全没有明显互动时才可以空数组。',
+    '7. 输出格式：{"diary":"...","self":"...","topics":["..."],"life":[],"schedule":[],"know_updates":[],"relations":[]}',
     ...(input.spaceId === undefined || input.spaceId === ''
       ? []
       : [
@@ -58,6 +59,7 @@ export interface DiaryPayload {
   self: string
   topics: string[]
   life: string[]
+  schedule: Array<{ time: string; what: string }>
   knowUpdates: Array<{ title: string; content: string }>
   relations: Array<{ name: string; closeness: number; feel: string }>
 }
@@ -78,6 +80,14 @@ export function parseDiaryPayload(text: string): DiaryPayload | undefined {
       : []
     const life = Array.isArray((raw as { life?: unknown }).life)
       ? ((raw as { life: unknown[] }).life).filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim().slice(0, 60)).slice(0, 3)
+      : []
+    const schedule = Array.isArray((raw as { schedule?: unknown }).schedule)
+      ? ((raw as { schedule: unknown[] }).schedule).flatMap(item => {
+          if (item === null || typeof item !== 'object') return []
+          const time = typeof (item as { time?: unknown }).time === 'string' ? (item as { time: string }).time.trim() : ''
+          const what = typeof (item as { what?: unknown }).what === 'string' ? (item as { what: string }).what.trim() : ''
+          return /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(time) && what !== '' ? [{ time, what: what.slice(0, 80) }] : []
+        }).slice(0, 3)
       : []
     const knowUpdates = Array.isArray(raw.know_updates)
       ? raw.know_updates.flatMap(item => {
@@ -103,6 +113,7 @@ export function parseDiaryPayload(text: string): DiaryPayload | undefined {
       self: typeof raw.self === 'string' ? raw.self.trim().slice(0, 800) : '',
       topics,
       life,
+      schedule,
       knowUpdates,
       relations,
     }

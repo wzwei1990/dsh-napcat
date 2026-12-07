@@ -153,3 +153,20 @@ test('原文检索：recent 与日记能按关键词搜到', async () => {
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('日程：到点命中、触发后不再重复', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-schedule-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    const today = new Date().toISOString().slice(0, 10)
+    const hh = String(new Date().getHours()).padStart(2, '0')
+    const mm = String(new Date().getMinutes()).padStart(2, '0')
+    await store.saveSchedule('group:1', '大肥鱼', today, [{ time: hh + ':' + mm, what: '把绝区零支线打完' }])
+    const due = await store.dueSchedule('group:1', '大肥鱼', new Date())
+    assert.ok(due !== undefined)
+    await store.markScheduleFired('group:1', '大肥鱼', today, due.time)
+    assert.equal(await store.dueSchedule('group:1', '大肥鱼', new Date()), undefined)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

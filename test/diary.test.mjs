@@ -65,3 +65,19 @@ test('每日回顾：生活线与 mnemon 空间提示', async () => {
   const parsed = parseDiaryPayload(JSON.stringify({ diary: 'a', self: '', topics: [], life: ['把绝区零支线打完'], know_updates: [], relations: [] }))
   assert.deepEqual(parsed.life, ['把绝区零支线打完'])
 })
+
+test('每日回顾：提示词要求写到人时至少给认识/关系更新', async () => {
+  const { buildDiaryPrompt } = await import('../lib/diary.js')
+  const prompt = buildDiaryPrompt({ chatKey: 'group:1', cardName: '大龙虾', today: '2026-12-07', self: '', lastDiaries: [], transcript: ['A: hi'] })
+  assert.ok(prompt.includes('只要 diary 里写到了具体的人'))
+  assert.ok(prompt.includes('至少给 1 条对应更新'))
+  assert.ok(prompt.includes('明显互动'))
+})
+
+test('每日回顾：解析 schedule（非法时间丢弃）', async () => {
+  const { parseDiaryPayload, buildDiaryPrompt } = await import('../lib/diary.js')
+  const parsed = parseDiaryPayload(JSON.stringify({ diary: 'a', self: '', topics: [], life: [], know_updates: [], relations: [], schedule: [{ time: '09:30', what: '看片' }, { time: '99:99', what: 'x' }] }))
+  assert.deepEqual(parsed.schedule, [{ time: '09:30', what: '看片' }])
+  const prompt = buildDiaryPrompt({ chatKey: 'group:1', cardName: '大龙虾', today: '2026-12-07', self: '', lastDiaries: [], transcript: ['x'] })
+  assert.ok(prompt.includes('schedule'))
+})
