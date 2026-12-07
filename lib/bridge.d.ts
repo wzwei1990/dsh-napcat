@@ -108,8 +108,6 @@ export declare class Bridge {
     private readonly biliLink;
     /** 抖音链接 → 元数据上下文（标题/作者/点赞，走 amagi） */
     private readonly douyinLink;
-    /** B 站 UP 更新 → 群推送（读 outbox，ack 后不重复） */
-    private readonly biliPusher;
     /** 订阅表（B 站/以后其它平台共用） */
     /** 由 index 传入，保证工具与轮询共用同一个 store */
     private readonly subStore;

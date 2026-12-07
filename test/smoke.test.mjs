@@ -1043,7 +1043,7 @@ test('热量分档：关掉 heatScaling 时退回旧的固定 λ 逻辑', async 
   assert.equal(d.send, true)
 })
 test('B 站订阅推送：格式化成一条群消息，且按群过滤', async () => {
-  const { formatPush, BiliPusher } = await import('../lib/bilipush.js')
+  const { formatPush } = await import('../lib/bilipush.js')
   const items = [
     { id: 'bili:BV1', kind: 'video', title: '新视频标题', url: 'https://b23.tv/x', pubdate: 1, groups: ['group:1'], subName: '半佛仙人', providerLabel: 'B站', extra: '3 分钟' },
     { id: 'bili:9', kind: 'dynamic', title: '发了一张图', url: '', pubdate: 2, groups: ['group:1'], subName: '半佛仙人', providerLabel: 'B站', extra: '2 张图' },
@@ -1054,30 +1054,8 @@ test('B 站订阅推送：格式化成一条群消息，且按群过滤', async 
   assert.ok(text.includes('新视频标题'))
   assert.ok(text.includes('3 分钟'))
   assert.ok(!text.includes('undefined'))
-
-  // 假服务：只把 group:1 的条目给 group:1
-  const calls = []
-  const svc = {
-    pending: (consumer, limit, target) => items.filter(item => item.groups.includes(target)),
-    ack: async (ids, consumer) => { calls.push({ ids, consumer }) },
-  }
-  const pusher = new BiliPusher({ ctx: { get: () => svc }, enabled: true, maxPerPush: 5, quietRanges: [], log: () => {} })
-  assert.equal(pusher.hasService(), true)
-  const taken = pusher.take('group:1')
-  assert.equal(taken.items.length, 2)
-  assert.equal(pusher.take('group:2'), undefined, '别的群不该拿到')
-  await pusher.ack(taken.consumer, taken.items)
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].consumer, 'napcat:group:1')
-  assert.deepEqual(calls[0].ids.sort(), ['bili:9', 'bili:BV1'])
 })
 
-test('B 站订阅推送：没装 dsh-bili 时静默跳过', async () => {
-  const { BiliPusher } = await import('../lib/bilipush.js')
-  const pusher = new BiliPusher({ ctx: { get: () => undefined }, enabled: true, maxPerPush: 5, quietRanges: [], log: () => {} })
-  assert.equal(pusher.hasService(), false)
-  assert.equal(pusher.take('group:1'), undefined)
-})
 test('订阅（provider 无关）：upsert 合并类型/群、pending 按群过滤、ack 生效', async () => {
   const { mkdtemp, rm } = await import('node:fs/promises')
   const { tmpdir } = await import('node:os')
@@ -1987,4 +1965,25 @@ test('主动发言：关系驱动（熟人提升、不熟收敛、负面情绪�
   assert.ok(close.effectiveRate > plain.effectiveRate)
   assert.ok(distant.effectiveRate < plain.effectiveRate)
   assert.ok(upset.effectiveRate > plain.effectiveRate)
+})
+
+test('订阅轮询：入队保留 coverUrl 和 images', async () => {
+  const { mkdtemp, rm } = await import('node:fs/promises')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { SubscriptionStore, pollSubscription } = await import('../lib/subscriptions.js')
+  const dir = await mkdtemp(join(tmpdir(), 'napcat-cover-'))
+  try {
+    const store = new SubscriptionStore({ dir })
+    await store.load()
+    const { subscription } = await store.upsert({ provider: 'bili', key: '1', name: 'UP', types: ['video'], groups: ['group:1'], lastSeenPubdate: 100 })
+    const provider = { latest: async () => [{ id: 'v1', kind: 'video', title: '新视频', url: 'https://x', pubdate: Math.floor(Date.now() / 1000) - 60, coverUrl: 'https://img/cover.jpg', images: ['https://img/a.jpg'] }] }
+    await pollSubscription(subscription, { store, provider, intervalMinutes: 10 })
+    const pending = store.pending(undefined, 10, 'group:1')
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0].coverUrl, 'https://img/cover.jpg')
+    assert.deepEqual(pending[0].images, ['https://img/a.jpg'])
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })
