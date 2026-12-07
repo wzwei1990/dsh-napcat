@@ -194,6 +194,8 @@ export class Bridge {
   private readonly chats = new Map<string, ChatState>()
   /** 每个会话最近发过的视频（触发消息不带媒体时用来补解析）。 */
   private readonly recentVideos = new Map<string, Array<{ fileRef: string; at: number }>>()
+  /** QQ 视频后台解析缓存：fileRef → 下载/抽帧结果（观察层预热，触发时复用） */
+  private readonly videoResults = new Map<string, { at: number; path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string; promise?: Promise<void> }>()
   /** 已经补解析过的「会话|视频」组合，避免同一条视频被反复下载抽帧。 */
   private readonly parsedVideos = new Set<string>()
   /** 语音识别缓存：fileRef → { path, text }（触发判定与入站处理共用，避免识别两次） */
@@ -408,6 +410,12 @@ export class Bridge {
       // 用工作区根目录兜底
     }
     const cache = this.imageCacheFor(cwd)
+    // QQ 视频与 B站/抖音链接一样后台解析：观察层先下载+抽帧，触发时直接用缓存
+    const inboxDirBg = join(cwd, 'napcat-inbox')
+    for (const seg of segments.filter(item => item.type === 'video').slice(0, 2)) {
+      const fileRef = String((seg.data as { file?: unknown }).file ?? '')
+      if (fileRef !== '') void this.ensureVideoParsed(fileRef, cwd, inboxDirBg)
+    }
     for (const face of faces.slice(0, 3)) {
       const name = String((face.data as { id?: unknown; name?: unknown }).name ?? (face.data as { id?: unknown }).id ?? '')
       if (name !== '') void cache.noteFace(ref.key, nick, name)
@@ -767,7 +775,8 @@ export class Bridge {
     try {
       const backend = this.opts.config.backends.find(item => item.id === this.opts.config.activeBackend)
         ?? this.opts.config.backends[0]
-      const token = backend?.accessToken ?? this.opts.config.accessToken
+      // 与 backendOf 一致：槽位 token 为空时回退顶层 token，避免误报
+      const token = (backend?.accessToken ?? '').trim() !== '' ? backend!.accessToken : this.opts.config.accessToken
       if ((token ?? '').trim() === '') {
         this.opts.log('warn', '启动检查：当前客户端 Access Token 为空，连接 NapCat 可能 401；请到设置页填写')
       }
@@ -2403,6 +2412,57 @@ export class Bridge {
    * 下载一个 QQ 视频并抽 9 格分镜（有 dsh-bili 时），把结果推进 notes/blocks/parts。
    * 触发链路和「最近视频补解析」共用这一段，避免两处逻辑漂移。
    */
+  /** 后台解析 QQ 视频：下载 + 分镜，按 fileRef 去重；观察层与触发层共用。 */
+  private async ensureVideoParsed(fileRef: string, cwd: string, inbox: string): Promise<{ path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string }> {
+    const now = Date.now()
+    const existing = this.videoResults.get(fileRef)
+    if (existing !== undefined && now - existing.at < 30 * 60_000) {
+      if (existing.promise !== undefined) await existing.promise
+      return { path: existing.path, imagePath: existing.imagePath, timeline: existing.timeline, error: existing.error }
+    }
+    const entry: { at: number; path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string; promise?: Promise<void> } = { at: now }
+    this.videoResults.set(fileRef, entry)
+    entry.promise = (async () => {
+      try {
+        const isHttp = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//i.test(v)
+        const fileName = nameFromRef(fileRef, 'video.mp4')
+        const info = await this.opts.conn.call<{ base64?: string; url?: string; file?: string }>('get_file', { file: fileRef })
+        let savedPath: string | undefined
+        if (isHttp(info?.url)) {
+          const saved = await downloadToFileStream(info.url, inbox, fileName, DEFAULT_MAX_VIDEO_BYTES)
+          savedPath = saved.path
+        } else if (typeof info?.base64 === 'string' && info.base64 !== '') {
+          const buffer = base64UrlToBuffer(info.base64)
+          if (buffer.byteLength > DEFAULT_MAX_VIDEO_BYTES) throw new Error('视频超过上限')
+          savedPath = join(inbox, Date.now().toString(36) + '-' + fileName)
+          await writeFile(savedPath, buffer)
+        } else if (typeof info?.url === 'string' && info.url !== '') {
+          throw new Error('NapCat 只给了它本机的路径（' + info.url + '），跨机器取不到')
+        }
+        if (savedPath === undefined) throw new Error('get_file 没有可下载的视频地址')
+        entry.path = savedPath
+        this.opts.log('info', '后台解析视频 → ' + savedPath)
+        const bili = this.opts.ctx.get?.('dshBili') as { storyboard?: (input: string) => Promise<{ imagePath: string; timeline: Array<{ index: number; label: string }> }> } | undefined
+        if (bili?.storyboard === undefined || !this.opts.config.biliStoryboard) return
+        const shot = await Promise.race([
+          bili.storyboard(savedPath),
+          new Promise<never>((_resolve, reject) => {
+            const timer = setTimeout(() => reject(new Error('抽帧超时（90s）')), 90_000)
+            timer.unref?.()
+          }),
+        ])
+        entry.imagePath = shot.imagePath
+        entry.timeline = shot.timeline
+        this.opts.log('info', '视频分镜完成 → ' + shot.imagePath)
+      } catch (error) {
+        entry.error = describe(error)
+        this.opts.log('debug', '后台解析视频失败: ' + entry.error)
+      }
+    })()
+    await entry.promise
+    return { path: entry.path, imagePath: entry.imagePath, timeline: entry.timeline, error: entry.error }
+  }
+
   private async parseVideoFile(
     fileRef: string,
     cwd: string,
@@ -2411,47 +2471,17 @@ export class Bridge {
     blocks: ContentBlock[],
     parts: Array<Record<string, unknown>>,
   ): Promise<void> {
-    const isHttp = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//i.test(v)
-    const fileName = nameFromRef(fileRef, 'video.mp4')
-    let savedPath: string | undefined
-    const info = await this.opts.conn.call<{ base64?: string; url?: string; file?: string }>('get_file', { file: fileRef })
-    if (isHttp(info?.url)) {
-      const saved = await downloadToFileStream(info.url, inbox, fileName, DEFAULT_MAX_VIDEO_BYTES)
-      savedPath = saved.path
-    } else if (typeof info?.base64 === 'string' && info.base64 !== '') {
-      const buffer = base64UrlToBuffer(info.base64)
-      if (buffer.byteLength > DEFAULT_MAX_VIDEO_BYTES) throw new Error('视频超过上限')
-      savedPath = join(inbox, Date.now().toString(36) + '-' + fileName)
-      await writeFile(savedPath, buffer)
-    } else if (typeof info?.url === 'string' && info.url !== '') {
-      throw new Error('NapCat 只给了它本机的路径（' + info.url + '），跨机器取不到')
-    }
-    if (savedPath === undefined) throw new Error('get_file 没有可下载的视频地址')
-    this.opts.log('info', '收到视频 → ' + savedPath)
-    const bili = this.opts.ctx.get?.('dshBili') as { storyboard?: (input: string) => Promise<{ imagePath: string; timeline: Array<{ index: number; label: string }> }> } | undefined
-    const storyboard = bili?.storyboard
-    if (storyboard === undefined) {
-      notes.push('[视频: ' + savedPath + ']（没有 dsh-bili，未抽帧）')
-      return
-    }
-    try {
-      // 大视频抽帧可能很慢：给 90 秒上限，超时当失败（不阻塞这一轮回复）
-      const shot = await Promise.race([
-        storyboard(savedPath),
-        new Promise<never>((_resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('抽帧超时（90s）')), 90_000)
-          timer.unref?.()
-        }),
-      ])
-      const admitted = await this.admitImage(cwd, shot.imagePath, 'storyboard.png')
+    const result = await this.ensureVideoParsed(fileRef, cwd, inbox)
+    if (result.path === undefined) throw new Error(result.error ?? '视频解析失败')
+    this.opts.log('info', '收到视频 → ' + result.path)
+    if (result.imagePath !== undefined && result.timeline !== undefined) {
+      const admitted = await this.admitImage(cwd, result.imagePath, 'storyboard.png')
       for (const block of admitted.blocks) blocks.push(block)
       if (admitted.part !== undefined) parts.push(admitted.part)
-      const labels = shot.timeline.map(item => '#' + String(item.index) + ' ' + item.label).join('  ')
-      notes.push('[视频: ' + savedPath + ']')
-      notes.push('[图片: ' + shot.imagePath + ']（视频分镜，时间轴：' + labels + '）')
-    } catch (error) {
-      this.debugLog(cwd, '视频抽帧失败: ' + describe(error))
-      notes.push('[视频: ' + savedPath + ']（抽帧失败：' + describe(error) + '）')
+      notes.push('[视频: ' + result.path + ']')
+      notes.push('[图片: ' + result.imagePath + ']（视频分镜，时间轴：' + result.timeline.map(item => '#' + String(item.index) + ' ' + item.label).join('  ') + '）')
+    } else {
+      notes.push('[视频: ' + result.path + ']（没有抽帧' + (result.error === undefined ? '' : '：' + result.error) + '）')
     }
   }
 
