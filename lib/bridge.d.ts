@@ -196,6 +196,9 @@ export declare class Bridge {
     private biliPushLastAt;
     /** 上次订阅轮询时间（节流用） */
     private subTickAt;
+    /** 按会话拆的计数（心跳按群展示，避免多群混在一起） */
+    private readonly chatStats;
+    private hbChatSnapshot;
     private readonly stats;
     private readonly archiveAgents;
     private readonly archiveRunning;
@@ -248,6 +251,7 @@ export declare class Bridge {
      * 检查逻辑与工具 bili_reply_check 共用同一个游标（谁查过都不会重复报）。
      */
     private replyNotifyTick;
+    private bumpChatSent;
     private heartbeatTick;
     /**
      * 定时评估：冷清群不能只靠"来一条消息掷一次骰子"，否则十几分钟才评估一次。
@@ -412,6 +416,8 @@ export declare class Bridge {
     personaKnowRead(chatKey: string, title: string): Promise<string>;
     /** 工具用：写/更新一页认识（人物写 understanding，不新建第二份）。 */
     personaKnowWrite(chatKey: string, title: string, content: string): Promise<void>;
+    /** 工具用：原文检索（群消息 / 日记 / 记忆图）。 */
+    memorySearch(chatKey: string, query: string): Promise<string>;
     /** 工具用：读一段关系。 */
     personaRelation(chatKey: string, name: string): Promise<{
         closeness: number;

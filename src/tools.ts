@@ -58,6 +58,8 @@ export interface ToolDeps {
   personaKnowRead?: (chatKey: string, title: string) => Promise<string>
   personaKnowWrite?: (chatKey: string, title: string, content: string) => Promise<void>
   personaRelation?: (chatKey: string, name: string) => Promise<{ closeness: number; feel: string } | undefined>
+  /** 原文检索：群消息/日记/记忆图 */
+  memorySearch?: (chatKey: string, query: string) => Promise<string>
   /** 可用人物卡列表（内置 + persona 目录） */
   personaCards?: () => string[]
   /** 会话 id → 当前 QQ 会话（省略 chat_id 时用） */
@@ -211,6 +213,23 @@ export function registerTools(
       }
       const data = await conn.call<unknown>(input.action, params)
       return JSON.stringify(data ?? null, null, 2)
+    },
+  }))
+
+  ctx.tools.register(defineTool({
+    name: 'napcat_memory_search',
+    description: '在某个 QQ 会话里按关键词搜原文：群消息记录、日记、统一记忆图（人物/话题/事实）。想找「之前谁说过什么」时用它，不要靠猜。',
+    parameters: {
+      query: { type: 'string', required: true, description: '关键词（中文/英文都可）' },
+      chat_id: { type: 'string', description: '会话：private:<QQ号> 或 group:<群号>；省略=当前会话' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async (args, exec) => {
+      const input = args as { query: string; chat_id?: string }
+      if (deps.memorySearch === undefined) throw new Error('原文检索未接入')
+      const target = resolveChat(input.chat_id, exec)
+      return await deps.memorySearch(target.kind + ':' + target.id, input.query)
     },
   }))
 

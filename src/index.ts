@@ -122,6 +122,7 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
   personaKnowRead: (chatKey: string, title: string) => bridge.personaKnowRead(chatKey, title),
   personaKnowWrite: (chatKey: string, title: string, content: string) => bridge.personaKnowWrite(chatKey, title, content),
   personaRelation: (chatKey: string, name: string) => bridge.personaRelation(chatKey, name),
+  memorySearch: (chatKey: string, query: string) => bridge.memorySearch(chatKey, query),
   })
 
   // 设置页「发一条测试语音」：给指定/最近的会话发一条语音（用户在 QQ 里听得到才算通）

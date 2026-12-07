@@ -99,6 +99,8 @@ export declare class MemoryStore {
     private recentRows;
     /** 读最近 N 条，返回「昵称: 内容」行。 */
     readRecent(chatKey: string, limit?: number): Promise<string[]>;
+    /** 原文检索：在 recent.jsonl 里按关键词找原话。 */
+    searchRecent(chatKey: string, query: string, limit?: number): Promise<string[]>;
     /** 有记忆目录的会话 key（group:xxx / private:xxx），用于启动时没有活跃会话也能检查。 */
     chatKeys(): Promise<string[]>;
     /** 某个时间点之后的最近消息（每日回顾用，不参与归档游标）。 */

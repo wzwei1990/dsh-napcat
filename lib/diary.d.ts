@@ -19,6 +19,8 @@ export interface DiaryPromptInput {
         closeness: number;
         feel: string;
     }>;
+    /** mnemon 空间 id：有就让回顾轮顺手写一条长期记忆 */
+    spaceId?: string;
     transcript: readonly string[];
 }
 export declare function buildDiaryPrompt(input: DiaryPromptInput): string;
@@ -26,6 +28,7 @@ export interface DiaryPayload {
     diary: string;
     self: string;
     topics: string[];
+    life: string[];
     knowUpdates: Array<{
         title: string;
         content: string;

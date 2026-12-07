@@ -52,6 +52,8 @@ export interface ToolDeps {
         closeness: number;
         feel: string;
     } | undefined>;
+    /** 原文检索：群消息/日记/记忆图 */
+    memorySearch?: (chatKey: string, query: string) => Promise<string>;
     /** 可用人物卡列表（内置 + persona 目录） */
     personaCards?: () => string[];
     /** 会话 id → 当前 QQ 会话（省略 chat_id 时用） */

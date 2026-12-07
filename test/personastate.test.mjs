@@ -121,3 +121,35 @@ test('MemoryStore 热缓存：写入后立即可见（不返回旧值）', async
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('生活线：保存后注入，且不混进 topics', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-life-'))
+  try {
+    const store = new PersonaStateStore({ root })
+    await store.saveLife('group:1', '大肥鱼', ['把绝区零支线打完'])
+    const state = await store.load('group:1', '大肥鱼')
+    assert.deepEqual(state.life, ['把绝区零支线打完'])
+    assert.deepEqual(state.topics, [])
+    assert.ok(renderPersonaState(state).includes('你最近想做的事'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('原文检索：recent 与日记能按关键词搜到', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-search-'))
+  try {
+    const { MemoryStore } = await import('../lib/memory.js')
+    const mem = new MemoryStore({ ctx: {}, root, spacePrefix: 'napcat-', backend: 'file', recentLimit: 50, injectRecent: 10, injectMaxChars: 2000, log: () => {} })
+    await mem.appendRecent('group:1', { nick: '胡椒', text: '今天把绝区零支线做了' })
+    const hits = await mem.searchRecent('group:1', '绝区零')
+    assert.equal(hits.length, 1)
+    assert.ok(hits[0].includes('绝区零'))
+    const pstate = new PersonaStateStore({ root })
+    await pstate.saveDiary('group:1', '大肥鱼', '2026-12-07', '今天胡椒做了绝区零支线')
+    const diaries = await pstate.searchDiaries('group:1', '大肥鱼', '绝区零')
+    assert.equal(diaries.length, 1)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

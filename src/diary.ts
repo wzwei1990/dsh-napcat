@@ -9,6 +9,8 @@ export interface DiaryPromptInput {
   pages?: ReadonlyArray<{ title: string; content: string }>
   /** 当前关系 */
   relations?: ReadonlyArray<{ name: string; closeness: number; feel: string }>
+  /** mnemon 空间 id：有就让回顾轮顺手写一条长期记忆 */
+  spaceId?: string
   transcript: readonly string[]
 }
 
@@ -36,9 +38,18 @@ export function buildDiaryPrompt(input: DiaryPromptInput): string {
     '2. self：只有在今天的经历让你对自己的看法有变化时才重写（完整替换，≤400 字）；没变化就留空字符串。不要改名字/身份，不要复述设定。',
     '3. 不要写手机号、地址、密钥等敏感信息。',
     '4. topics：可选，1~3 条「明天想聊/想问他」的具体话题（每条 ≤30 字）；没有就空数组。不要写泛泛的“聊聊近况”。',
+    '4b. life：可选，1~3 条你自己明天打算做的事（生活线，不是聊天话题），如「把绝区零支线打完」「补两集番」；没有就空数组。',
     '5. know_updates：可选，最多 3 条；需要新建或更新对某个人/某件事的认识时给出 {title, content}，content ≤150 字；没有就空数组。',
     '6. relations：可选，最多 5 条；只有关系/态度确实变化时给出 {name, closeness(0-5), feel(≤40 字)}；没有就空数组。',
-    '7. 输出格式：{"diary":"...","self":"...","topics":["..."],"know_updates":[],"relations":[]}',
+    '7. 输出格式：{"diary":"...","self":"...","topics":["..."],"life":[],"know_updates":[],"relations":[]}',
+    ...(input.spaceId === undefined || input.spaceId === ''
+      ? []
+      : [
+          '',
+          '【长期记忆（mnemon）】空间 id：' + input.spaceId,
+          '输出上面的 JSON 后，再调用一次 mnemon_remember({ memoryBodyIds: ["' + input.spaceId + '"], content: "【日记】' + input.today + '：<一句话概括今天>", tags: ["diary", "' + input.today + '"] })；写完不要再输出文字。',
+          '如果 mnemon 调用失败，不要重试、不要改变 JSON，也不要把错误写进日记。',
+        ]),
   ].join('\n')
 }
 
@@ -46,6 +57,7 @@ export interface DiaryPayload {
   diary: string
   self: string
   topics: string[]
+  life: string[]
   knowUpdates: Array<{ title: string; content: string }>
   relations: Array<{ name: string; closeness: number; feel: string }>
 }
@@ -63,6 +75,9 @@ export function parseDiaryPayload(text: string): DiaryPayload | undefined {
     const raw = JSON.parse(candidate.slice(start, end + 1)) as { diary?: unknown; self?: unknown; topics?: unknown; know_updates?: unknown; relations?: unknown }
     const topics = Array.isArray(raw.topics)
       ? raw.topics.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim().slice(0, 60)).slice(0, 3)
+      : []
+    const life = Array.isArray((raw as { life?: unknown }).life)
+      ? ((raw as { life: unknown[] }).life).filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim().slice(0, 60)).slice(0, 3)
       : []
     const knowUpdates = Array.isArray(raw.know_updates)
       ? raw.know_updates.flatMap(item => {
@@ -87,6 +102,7 @@ export function parseDiaryPayload(text: string): DiaryPayload | undefined {
       diary: typeof raw.diary === 'string' ? raw.diary.trim().slice(0, 600) : '',
       self: typeof raw.self === 'string' ? raw.self.trim().slice(0, 800) : '',
       topics,
+      life,
       knowUpdates,
       relations,
     }

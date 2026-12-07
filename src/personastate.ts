@@ -23,6 +23,8 @@ export interface PersonaState {
   diaries: Array<{ date: string; text: string }>
   /** 日记里留下的「明天想聊/想问他」话题 */
   topics: string[]
+  /** 她自己的生活线：明天打算做的事 */
+  life: string[]
 }
 
 export interface PersonaStateOptions {
@@ -117,6 +119,10 @@ export function renderPersonaState(state: PersonaState, maxChars = 800, options:
   if (topics.length > 0) {
     blocks.push('【你这两天想聊的】' + topics.slice(0, 3).join('；'))
   }
+  const life = state.life ?? []
+  if (life.length > 0) {
+    blocks.push('【你最近想做的事】' + life.slice(0, 3).join('；'))
+  }
   const text = blocks.join('\n')
   return text.length > maxChars ? text.slice(0, maxChars) + '…' : text
 }
@@ -160,6 +166,13 @@ export class PersonaStateStore {
       mood.mood = Math.round(drift(mood.mood, BASE_MOOD) * 10) / 10
       mood.energy = Math.round(drift(mood.energy, BASE_ENERGY) * 10) / 10
     }
+    let life: string[] = []
+    try {
+      const raw = JSON.parse(await this.readText(join(dir, 'life.json'))) as unknown
+      if (Array.isArray(raw)) life = raw.filter((x): x is string => typeof x === 'string' && x.trim() !== '').map(x => x.trim()).slice(0, 3)
+    } catch {
+      life = []
+    }
     let topics: string[] = []
     try {
       const raw = JSON.parse(await this.readText(join(dir, 'topics.json'))) as unknown
@@ -184,7 +197,7 @@ export class PersonaStateStore {
     } catch {
       diaries = []
     }
-    return { self, mood, diaries, topics }
+    return { self, mood, diaries, topics, life }
   }
 
   async saveMood(chatKey: string, card: string, mood: MoodState): Promise<void> {
@@ -208,11 +221,41 @@ export class PersonaStateStore {
     await writeFile(join(dir, safe + '.md'), text.trim().slice(0, 600) + '\n', 'utf8')
   }
 
+  async saveLife(chatKey: string, card: string, life: readonly string[]): Promise<void> {
+    const dir = this.dir(chatKey, card)
+    await mkdir(dir, { recursive: true })
+    await writeFile(join(dir, 'life.json'), JSON.stringify(life.map(x => x.trim()).filter(x => x !== '').slice(0, 3)), 'utf8')
+  }
+
   async saveTopics(chatKey: string, card: string, topics: readonly string[], date = new Date().toISOString().slice(0, 10)): Promise<void> {
     const dir = this.dir(chatKey, card)
     await mkdir(dir, { recursive: true })
     const clean = topics.map(x => x.trim()).filter(x => x !== '').slice(0, 3)
     await writeFile(join(dir, 'topics.json'), JSON.stringify({ date, topics: clean }), 'utf8')
+  }
+
+  /** 原文检索：在日记里按关键词找。 */
+  async searchDiaries(chatKey: string, card: string, query: string, limit = 5): Promise<Array<{ date: string; text: string }>> {
+    const q = query.trim()
+    if (q === '') return []
+    const dir = join(this.dir(chatKey, card), 'diary')
+    let files: string[] = []
+    try {
+      files = (await readdir(dir)).filter(name => name.endsWith('.md')).sort().reverse()
+    } catch {
+      return []
+    }
+    const out: Array<{ date: string; text: string }> = []
+    for (const name of files) {
+      try {
+        const text = await readFile(join(dir, name), 'utf8')
+        if (text.includes(q)) out.push({ date: name.replace(/\.md$/, ''), text })
+        if (out.length >= limit) break
+      } catch {
+        // 跳过坏文件
+      }
+    }
+    return out
   }
 
   /** 今天是否已有日记。 */

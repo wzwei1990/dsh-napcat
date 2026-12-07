@@ -124,3 +124,41 @@ test('统一记忆图：归档与日记并发，摘要和人物都保留', async
     await rm(root, { recursive: true, force: true })
   }
 })
+
+test('注入：没命中人物/话题时不塞随机人物', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-unified-nohit-'))
+  try {
+    const store = new UnifiedStore(root)
+    const memory = await store.applyArchive('group:1', '大肥鱼', { people: [{ name: '阿杰', style: '做后端' }] })
+    assert.equal(renderEntities(memory, '今天天气不错'), '')
+    assert.ok(renderEntities(memory, '阿杰在吗').includes('[[阿杰]]'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('注入：话题实体命中时只出话题', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'napcat-unified-topic-'))
+  try {
+    const store = new UnifiedStore(root)
+    await store.writeTopic('group:1', '大肥鱼', '绝区零支线', '胡椒今天做了，反馈还不错')
+    const memory = await store.load('group:1', '大肥鱼')
+    const block = renderEntities(memory, '绝区零支线好玩吗')
+    assert.ok(block.includes('[[绝区零支线]]'))
+    assert.ok(!block.includes('阿杰'))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+test('心跳：两个群的增量分开显示', async () => {
+  const { formatChatDetail } = await import('../lib/heartbeat.js')
+  const text = formatChatDetail([
+    { key: 'group:660610917', group: 7, priv: 0, sent: 1 },
+    { key: 'group:1103089802', group: 3, priv: 0, sent: 0 },
+    { key: 'private:123', group: 0, priv: 2, sent: 1 },
+  ])
+  assert.ok(text.includes('660610917 收7/发1'))
+  assert.ok(text.includes('1103089802 收3'))
+  assert.ok(text.includes('私聊123 收2/发1'))
+})

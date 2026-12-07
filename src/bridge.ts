@@ -19,6 +19,7 @@ import { installModelSelection } from '@deepseek-ai/dsh-agent'
 import { collectCookieAlerts } from './cookiealert.js'
 import { PersonaStateStore, eventOf, renderPersonaState } from './personastate.js'
 import { UnifiedStore, renderEntities, type UnifiedMemory } from './unified.js'
+import { formatChatDetail, shortChatKey, type ChatIntervalDelta } from './heartbeat.js'
 import { buildDiaryPrompt, diaryKeyAllowed, isDiaryDue, parseDiaryPayload } from './diary.js'
 /**
  * 宿主兼容调用：installModelSelection 的签名在两个大版本里不同
@@ -526,6 +527,9 @@ export class Bridge {
   private biliPushLastAt = 0
   /** 上次订阅轮询时间（节流用） */
   private subTickAt = 0
+  /** 按会话拆的计数（心跳按群展示，避免多群混在一起） */
+  private readonly chatStats = new Map<string, { group: number; priv: number; sent: number; eval: number; proactiveSent: number; lastAt: number }>()
+  private hbChatSnapshot = new Map<string, { group: number; priv: number; sent: number; eval: number; proactiveSent: number }>()
   private readonly stats = {
     startedAt: Date.now(),
     messages: 0,
@@ -754,6 +758,13 @@ export class Bridge {
     }
   }
 
+  private bumpChatSent(key: string): void {
+    const stat = this.chatStats.get(key) ?? { group: 0, priv: 0, sent: 0, eval: 0, proactiveSent: 0, lastAt: 0 }
+    stat.sent += 1
+    stat.lastAt = Date.now()
+    this.chatStats.set(key, stat)
+  }
+
   private heartbeatTick(): void {
     const minutes = Math.floor(this.opts.config.heartbeatMinutes)
     if (minutes <= 0) return
@@ -782,6 +793,23 @@ export class Bridge {
     const dProactive = this.stats.proactiveTurns - hb.proactive
     const dEval = this.stats.proactiveEvalCount - hb.eval
     const dProactiveSent = this.stats.proactiveSent - hb.proactiveSent
+    // 按群拆本期增量（最多列 3 个活跃会话）
+    const chatDeltas: ChatIntervalDelta[] = []
+    for (const [key, stat] of this.chatStats) {
+      const prev = this.hbChatSnapshot.get(key) ?? { group: 0, priv: 0, sent: 0, eval: 0, proactiveSent: 0 }
+      const delta = { key, group: stat.group - prev.group, priv: stat.priv - prev.priv, sent: stat.sent - prev.sent, eval: stat.eval - prev.eval, proactiveSent: stat.proactiveSent - prev.proactiveSent }
+      if (delta.group + delta.priv + delta.sent + delta.eval + delta.proactiveSent > 0) chatDeltas.push(delta)
+    }
+    const chatDetail = formatChatDetail(chatDeltas)
+    this.hbChatSnapshot = new Map([...this.chatStats.entries()].map(([key, stat]) => [key, { group: stat.group, priv: stat.priv, sent: stat.sent, eval: stat.eval, proactiveSent: stat.proactiveSent }]))
+    // 群最新：找出最近的会话，带上它是哪个群
+    let latestKey = ''
+    let latestAt = 0
+    for (const [key, stat] of this.chatStats) {
+      if (stat.lastAt > latestAt) { latestAt = stat.lastAt; latestKey = key }
+    }
+    const groupCount = [...this.chats.values()].filter(chat => chat.ref.kind === 'group').length
+    const privateCount = this.chats.size - groupCount
     this.stats.hbSnapshot = {
       group: this.stats.groupMessages,
       priv: this.stats.privateMessages,
@@ -802,10 +830,12 @@ export class Bridge {
       : '关'
     this.opts.log('info', '[心跳] ' + (connected ? '在线' : 'NapCat 未连接')
       + ' | 本期：群消息 ' + dGroup + ' 条' + (dPriv > 0 ? '（私聊 ' + dPriv + '）' : '')
+      + (chatDetail === '' ? '' : '（' + chatDetail + '）')
       + ' · 我发 ' + dSent + ' 条（回复 ' + dReply + ' / 主动 ' + dProactive + '）'
       + ' | 主动发言 ' + proactiveNow
-      + ' | 群最新 ' + clockOf(this.stats.lastMessageAt) + ' · 我最后 ' + clockOf(this.stats.lastSelfSpokeAt)
-      + ' | 会话 ' + this.chats.size + ' 个')
+      + ' | 群最新 ' + clockOf(latestAt === 0 ? 0 : latestAt) + (latestKey === '' ? '' : '（' + shortChatKey(latestKey) + '）')
+      + ' · 我最后 ' + clockOf(this.stats.lastSelfSpokeAt)
+      + ' | 会话 ' + this.chats.size + ' 个（群 ' + groupCount + ' / 私聊 ' + privateCount + '）')
     // 连着却长时间没消息：最常见的故障（NapCat 没把群消息上报过来）。
     // 三段门避免夜里/静默时段误报：
     //   ① 静默时段（proactiveQuietHours，默认 00:00-08:00）不告警
@@ -951,6 +981,9 @@ export class Bridge {
     })
     // 评估记账：心跳里能看到"到底有没有在跑、最后一次为什么没发"
     this.stats.proactiveEvalCount += 1
+    const evalStat = this.chatStats.get(ref.key) ?? { group: 0, priv: 0, sent: 0, eval: 0, proactiveSent: 0, lastAt: 0 }
+    evalStat.eval += 1
+    this.chatStats.set(ref.key, evalStat)
     this.stats.proactiveLastHeat = heat.heat
     this.stats.proactiveLastTier = heat.tier
     this.stats.proactiveLastReason = decision.reason
@@ -1388,6 +1421,7 @@ export class Bridge {
       lastDiaries: state.diaries,
       pages: knowPages.map(page => ({ title: page.title, content: page.content })),
       relations: peopleNow.map(item => ({ name: item.name, closeness: item.closeness, feel: item.feel })),
+      spaceId: memory.spaceId ?? await this.mem.ensureSpace(key, handle.agent),
       transcript: rows,
     })
     const text = await this.collectArchiveOutput(sessionId, async () => {
@@ -1404,6 +1438,7 @@ export class Bridge {
     if (payload.diary !== '') await this.pstate.saveDiary(key, cardName, today, payload.diary)
     if (payload.self !== '') await this.pstate.saveSelf(key, cardName, payload.self)
     if (payload.topics.length > 0) await this.pstate.saveTopics(key, cardName, payload.topics)
+    if (payload.life.length > 0) await this.pstate.saveLife(key, cardName, payload.life)
     await this.unified.applyDiary(key, cardName, {
       topics: payload.topics,
       know_updates: payload.knowUpdates,
@@ -1822,6 +1857,11 @@ export class Bridge {
     this.stats.lastMessageAt = Date.now()
     if (ref.kind === 'group') this.stats.groupMessages += 1
     else this.stats.privateMessages += 1
+    const chatStat = this.chatStats.get(ref.key) ?? { group: 0, priv: 0, sent: 0, eval: 0, proactiveSent: 0, lastAt: 0 }
+    if (ref.kind === 'group') chatStat.group += 1
+    else chatStat.priv += 1
+    chatStat.lastAt = Date.now()
+    this.chatStats.set(ref.key, chatStat)
     this.noteChatter(ref)
     this.noteRecentMessage(ref, rawText, senderNick, segmentsOf(msg.message).some(seg => seg.type === 'image' || seg.type === 'video' || seg.type === 'file' || seg.type === 'json' || seg.type === 'xml' || seg.type === 'light_app'))
 
@@ -2795,6 +2835,30 @@ export class Bridge {
     else await this.unified.writeTopic(chatKey, card, title, content)
   }
 
+  /** 工具用：原文检索（群消息 / 日记 / 记忆图）。 */
+  async memorySearch(chatKey: string, query: string): Promise<string> {
+    const q = query.trim()
+    if (q === '') return '要搜什么？'
+    const card = this.currentPersonaCard().name
+    const memory = await this.unified.load(chatKey, card)
+    const parts: string[] = []
+    if ((memory.summary?.text ?? '').includes(q)) parts.push('【摘要】' + memory.summary!.text)
+    for (const [kind, list] of Object.entries(memory.facts)) {
+      for (const fact of list) {
+        if (fact.text.includes(q)) parts.push('【' + kind + '】' + fact.text)
+      }
+    }
+    for (const entity of this.unified.entitiesOf(memory)) {
+      const text = entity.type === 'person' ? entity.name + ' ' + entity.role + ' ' + entity.understanding + ' ' + entity.feel : entity.title + ' ' + entity.content
+      if (text.includes(q)) parts.push('【' + (entity.type === 'person' ? '人物' : '认识') + '】' + text)
+    }
+    const recent = await this.mem.searchRecent(chatKey, q, 8)
+    if (recent.length > 0) parts.push('【群消息原文】\n' + recent.join('\n'))
+    const diaries = await this.pstate.searchDiaries(chatKey, card, q, 3)
+    if (diaries.length > 0) parts.push('【日记】\n' + diaries.map(item => item.date + '：' + item.text.slice(0, 200)).join('\n'))
+    return parts.length === 0 ? '没有搜到与「' + q + '」相关的内容' : parts.slice(0, 8).join('\n\n')
+  }
+
   /** 工具用：读一段关系。 */
   async personaRelation(chatKey: string, name: string): Promise<{ closeness: number; feel: string } | undefined> {
     const card = this.currentPersonaCard().name
@@ -3274,6 +3338,9 @@ export class Bridge {
         state.lastConsiderAt = now
         this.proactiveStates.set(key, state)
         this.stats.proactiveSent += 1
+        const sentStat = this.chatStats.get(chat.ref.key) ?? { group: 0, priv: 0, sent: 0, eval: 0, proactiveSent: 0, lastAt: 0 }
+        sentStat.proactiveSent += 1
+        this.chatStats.set(chat.ref.key, sentStat)
         this.opts.log('info', '主动发言已发出: ' + key + '（本小时第 ' + state.sentAt.length + ' 条）')
       }
       if (text !== '') {
@@ -3396,6 +3463,7 @@ export class Bridge {
       try {
         if (await this.sendVoiceText(chat, text)) {
           this.stats.sent += 1
+          this.bumpChatSent(chat.ref.key)
           this.stats.lastSelfSpokeAt = Date.now()
           return
         }
@@ -3425,6 +3493,7 @@ export class Bridge {
       const ok = await this.sendSegments(chat, message)
       if (!ok) return
       this.stats.sent += 1
+      this.bumpChatSent(chat.ref.key)
       this.stats.lastSelfSpokeAt = Date.now()
       this.opts.log('info', '已发送到 QQ: ' + chat.ref.key + '（' + parts.length + ' 段）')
       if (interval > 0 && index < groups.length - 1) {

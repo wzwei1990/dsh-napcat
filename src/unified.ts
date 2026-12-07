@@ -115,8 +115,8 @@ export function entityMatches(entity: Entity, text: string): boolean {
 
 export function renderEntities(memory: UnifiedMemory, text: string, maxChars = 650): string {
   const all = Object.values(memory.entities)
-  const hit = all.filter(entity => entityMatches(entity, text)).slice(0, 3)
-  const picked = hit.length > 0 ? hit : all.slice(0, 2)
+  const picked = all.filter(entity => entityMatches(entity, text)).slice(0, 3)
+  // 没命中就不注入：否则每条无关消息都会带上两个随机人物
   if (picked.length === 0) return ''
   const lines = picked.map(entity => {
     if (entity.type === 'person') {

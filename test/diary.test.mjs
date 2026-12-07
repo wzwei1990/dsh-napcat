@@ -53,3 +53,15 @@ test('每日回顾过滤：白名单外的群不进检查列表', async () => {
   assert.equal(diaryKeyAllowed('group:2', 'disabled', ['2']), false)
   assert.equal(diaryKeyAllowed('private:3', 'allowlist', []), true)
 })
+
+test('每日回顾：生活线与 mnemon 空间提示', async () => {
+  const { buildDiaryPrompt, parseDiaryPayload } = await import('../lib/diary.js')
+  const prompt = buildDiaryPrompt({
+    chatKey: 'group:1', cardName: '大肥鱼', today: '2026-12-07', self: '', lastDiaries: [], transcript: ['A: hi'],
+    spaceId: 'space-123',
+  })
+  assert.ok(prompt.includes('space-123'))
+  assert.ok(prompt.includes('mnemon_remember'))
+  const parsed = parseDiaryPayload(JSON.stringify({ diary: 'a', self: '', topics: [], life: ['把绝区零支线打完'], know_updates: [], relations: [] }))
+  assert.deepEqual(parsed.life, ['把绝区零支线打完'])
+})

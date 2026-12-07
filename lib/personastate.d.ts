@@ -13,6 +13,8 @@ export interface PersonaState {
     }>;
     /** 日记里留下的「明天想聊/想问他」话题 */
     topics: string[];
+    /** 她自己的生活线：明天打算做的事 */
+    life: string[];
 }
 export interface PersonaStateOptions {
     root: string;
@@ -37,7 +39,13 @@ export declare class PersonaStateStore {
     saveMood(chatKey: string, card: string, mood: MoodState): Promise<void>;
     saveSelf(chatKey: string, card: string, text: string): Promise<void>;
     saveDiary(chatKey: string, card: string, date: string, text: string): Promise<void>;
+    saveLife(chatKey: string, card: string, life: readonly string[]): Promise<void>;
     saveTopics(chatKey: string, card: string, topics: readonly string[], date?: string): Promise<void>;
+    /** 原文检索：在日记里按关键词找。 */
+    searchDiaries(chatKey: string, card: string, query: string, limit?: number): Promise<Array<{
+        date: string;
+        text: string;
+    }>>;
     /** 今天是否已有日记。 */
     hasDiary(chatKey: string, card: string, date: string): Promise<boolean>;
     /** 记录一次事件并按节流持久化（同一会话 60 秒内只写一次）。 */

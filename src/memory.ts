@@ -500,6 +500,17 @@ export class MemoryStore {
     })
   }
 
+  /** 原文检索：在 recent.jsonl 里按关键词找原话。 */
+  async searchRecent(chatKey: string, query: string, limit = 8): Promise<string[]> {
+    const q = query.trim()
+    if (q === '') return []
+    const rows = await this.recentRows(chatKey)
+    return rows
+      .filter(row => row.text.includes(q) || row.nick.includes(q))
+      .slice(-limit)
+      .map(row => new Date(row.t).toLocaleString('zh-CN', { hour12: false }) + ' ' + row.nick + ': ' + row.text)
+  }
+
   /** 有记忆目录的会话 key（group:xxx / private:xxx），用于启动时没有活跃会话也能检查。 */
   async chatKeys(): Promise<string[]> {
     try {
