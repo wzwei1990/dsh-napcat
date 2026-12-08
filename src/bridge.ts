@@ -1215,7 +1215,9 @@ export class Bridge {
         + (memoryBlock === '' ? '' : memoryBlock + '\n\n')
         + (await this.linkHintOf(recent))
         + imageNote
-        + (mediaPulse === undefined ? '' : '【群里刚发的视频】分镜已解析，如果这轮要接话，可以聊画面/内容；不想说就跳过，不要复述时间轴。\n')
+        + (mediaPulse === undefined ? '' : (mediaPulse.kind === 'video'
+          ? '【群里刚发的视频】分镜已解析，如果这轮要接话，可以聊画面/内容；不想说就跳过，不要复述时间轴。\n'
+          : '【群里刚发的视频卡片】' + (mediaPulse.title === undefined ? '' : '标题：' + mediaPulse.title + '。') + '如果这轮要接话，可以聊内容；不想说就跳过。\n'))
         + anchorBlock
         + '[主动发言] 现在是主动插话窗口。\n'
         + '怎么想：先看上面的群设定、长期记忆和完整聊天记录，判断大家在聊什么、聊到哪一步，再决定你要说什么；'
@@ -1236,7 +1238,7 @@ export class Bridge {
         [...(latestImage?.blocks ?? []), ...(mediaImage?.blocks ?? [])],
         [...(latestImage?.parts ?? []), ...(mediaImage?.part === undefined ? [] : [mediaImage.part])], 'proactive')
       if (mediaPulse !== undefined) {
-        this.mediaUsed.add(mediaPulse.fileRef)
+        this.mediaUsed.add(mediaPulse.key)
         const uses = (this.mediaUseAt.get(ref.key) ?? []).filter(at => now - at < 60 * 60_000)
         uses.push(now)
         this.mediaUseAt.set(ref.key, uses)
@@ -2422,22 +2424,51 @@ export class Bridge {
    * 触发链路和「最近视频补解析」共用这一段，避免两处逻辑漂移。
    */
   /** 媒体脉冲：30~120 秒内、群里已有人接、热度达标且未超频时才返回。 */
-  private mediaPulseOf(chatKey: string, now: number, tier: string): { fileRef: string; imagePath?: string; path?: string; age: number } | undefined {
-    const videos = (this.recentVideos.get(chatKey) ?? []).filter(item => now - item.at <= 10 * 60_000)
-    const latest = videos[videos.length - 1]
-    if (latest === undefined) return undefined
-    const age = now - latest.at
-    if (age < 30_000 || age > 120_000) return undefined
-    if (this.mediaUsed.has(latest.fileRef)) return undefined
-    const result = this.videoResults.get(latest.fileRef)
-    if (result === undefined || (result.imagePath === undefined && result.path === undefined)) return undefined
-    // 视频发出后群里至少 2 条他人消息，才认为“有人接”
-    const after = (this.chatter.get(chatKey) ?? []).filter(at => at > latest.at).length
-    if (after < 2) return undefined
+  private mediaPulseOf(chatKey: string, now: number, tier: string): { kind: 'video' | 'link'; key: string; imagePath?: string; path?: string; age: number; title?: string } | undefined {
     if (tier === 'low') return undefined
     const uses = (this.mediaUseAt.get(chatKey) ?? []).filter(at => now - at < 60 * 60_000)
     if (uses.some(at => now - at < 30 * 60_000) || uses.length >= 2) return undefined
-    return { fileRef: latest.fileRef, imagePath: result.imagePath, path: result.path, age }
+    const afterOf = (at: number): number => (this.chatter.get(chatKey) ?? []).filter(item => item > at).length
+
+    // 1) QQ 原生视频：30~120 秒，且群里已有 2 条后续消息
+    const videos = (this.recentVideos.get(chatKey) ?? []).filter(item => now - item.at <= 10 * 60_000)
+    const latest = videos[videos.length - 1]
+    if (latest !== undefined) {
+      const age = now - latest.at
+      if (age >= 30_000 && age <= 120_000 && !this.mediaUsed.has(latest.fileRef)) {
+        const result = this.videoResults.get(latest.fileRef)
+        if (result !== undefined && (result.imagePath !== undefined || result.path !== undefined) && afterOf(latest.at) >= 2) {
+          return { kind: 'video', key: latest.fileRef, imagePath: result.imagePath, path: result.path, age }
+        }
+      }
+    }
+
+    // 2) B站/抖音卡片：30~120 秒，已有 1 条后续消息就够（卡片本身就是明确分享）
+    const bili = this.biliLink.recentWithAt(chatKey)
+    const douyin = this.douyinLink.recentWithAt(chatKey)
+    const candidates: Array<{ kind: 'bili' | 'douyin'; key: string; title: string; at: number }> = []
+    if (bili !== undefined) candidates.push({ kind: 'bili', key: bili.link, title: bili.title, at: bili.at })
+    if (douyin !== undefined) candidates.push({ kind: 'douyin', key: douyin.link, title: douyin.title, at: douyin.at })
+    // 后台解析还没完成/失败时，直接用最近消息里的链接兜底；标题可以后补
+    for (const item of (this.recentMsgs.get(chatKey) ?? []).slice(-20).reverse()) {
+      const age = now - item.at
+      if (age < 30_000 || age > 120_000) continue
+      const biliLink = extractBiliLink(item.text)
+      if (biliLink !== undefined && !candidates.some(c => c.key === biliLink)) {
+        candidates.push({ kind: 'bili', key: biliLink, title: '', at: item.at })
+        break
+      }
+      const douyinLink = extractDouyinLink(item.text)
+      if (douyinLink !== undefined && !candidates.some(c => c.key === douyinLink)) {
+        candidates.push({ kind: 'douyin', key: douyinLink, title: '', at: item.at })
+        break
+      }
+    }
+    const link = candidates.filter(item => now - item.at >= 30_000 && now - item.at <= 120_000 && !this.mediaUsed.has(item.key)).sort((a, b) => b.at - a.at)[0]
+    if (link !== undefined && afterOf(link.at) >= 1) {
+      return { kind: 'link', key: link.key, age: now - link.at, title: link.title }
+    }
+    return undefined
   }
 
   /** 后台解析 QQ 视频：下载 + 分镜，按 fileRef 去重；观察层与触发层共用。 */

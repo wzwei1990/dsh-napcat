@@ -174,6 +174,16 @@ export class DouyinLink {
   }
 
   /** 这个会话最近发过的抖音视频（10 分钟内） */
+  recentWithAt(chatKey: string): { title: string; url: string; link: string; at: number } | undefined {
+    const hit = this.recent.get(chatKey)
+    if (hit === undefined) return undefined
+    if (Date.now() - hit.at > 10 * 60_000) {
+      this.recent.delete(chatKey)
+      return undefined
+    }
+    return hit
+  }
+
   recentOf(chatKey: string): { title: string; url: string; link: string } | undefined {
     const hit = this.recent.get(chatKey)
     if (hit === undefined || Date.now() - hit.at > 10 * 60_000) return undefined

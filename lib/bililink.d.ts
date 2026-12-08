@@ -116,6 +116,12 @@ export declare class BiliLink {
      */
     note(chatKey: string, text: string): Promise<void>;
     /** 该会话最近解析过的视频（10 分钟内有效） */
+    /** 给媒体脉冲用：带解析时间。 */
+    recentWithAt(chatKey: string): {
+        link: string;
+        title: string;
+        at: number;
+    } | undefined;
     recentOf(chatKey: string): {
         link: string;
         title: string;

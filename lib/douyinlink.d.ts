@@ -56,6 +56,12 @@ export declare class DouyinLink {
     /** 观察层：看到链接就后台解析一次（不阻塞回复） */
     note(chatKey: string, text: string, meta?: DouyinMetaLike): Promise<void>;
     /** 这个会话最近发过的抖音视频（10 分钟内） */
+    recentWithAt(chatKey: string): {
+        title: string;
+        url: string;
+        link: string;
+        at: number;
+    } | undefined;
     recentOf(chatKey: string): {
         title: string;
         url: string;

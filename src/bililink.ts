@@ -170,6 +170,17 @@ export class BiliLink {
   }
 
   /** 该会话最近解析过的视频（10 分钟内有效） */
+  /** 给媒体脉冲用：带解析时间。 */
+  recentWithAt(chatKey: string): { link: string; title: string; at: number } | undefined {
+    const hit = this.recent.get(chatKey)
+    if (hit === undefined) return undefined
+    if (Date.now() - hit.at > 10 * 60_000) {
+      this.recent.delete(chatKey)
+      return undefined
+    }
+    return hit
+  }
+
   recentOf(chatKey: string): { link: string; title: string } | undefined {
     const hit = this.recent.get(chatKey)
     if (hit === undefined) return undefined
