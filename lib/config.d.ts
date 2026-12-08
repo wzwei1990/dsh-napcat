@@ -167,6 +167,9 @@ export interface Config {
     /** 冷场门：群里安静超过多少秒就不再主动开口（0=不限） */
     /** 热量自适应：按消息信息量分档（寒暄克制、热聊活跃） */
     proactiveHeatScaling: boolean;
+    /** 媒体脉冲：发出后最早/最晚多少秒参与 */
+    mediaPulseMinSeconds: number;
+    mediaPulseMaxSeconds: number;
     /** 热量低档上限（heat < 此值 = 寒暄档） */
     proactiveHeatLowMax: number;
     /** 热聊档起点（heat >= 此值） */

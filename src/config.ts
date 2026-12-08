@@ -172,6 +172,9 @@ export interface Config {
   /** 冷场门：群里安静超过多少秒就不再主动开口（0=不限） */
   /** 热量自适应：按消息信息量分档（寒暄克制、热聊活跃） */
   proactiveHeatScaling: boolean
+  /** 媒体脉冲：发出后最早/最晚多少秒参与 */
+  mediaPulseMinSeconds: number
+  mediaPulseMaxSeconds: number
   /** 热量低档上限（heat < 此值 = 寒暄档） */
   proactiveHeatLowMax: number
   /** 热聊档起点（heat >= 此值） */
@@ -342,6 +345,8 @@ export const Config: Z<Config> = z.object({
   proactiveHotMessages: z.natural().default(3).description('话题门槛：观察窗口内至少多少条他人消息才考虑插话（0=不设门槛）').volatile(),
   proactiveHeatScaling: z.boolean().default(true)
     .description('按消息信息量自适应频率（寒暄少说、聊正事多说）').volatile(),
+  mediaPulseMinSeconds: z.natural().default(30).description('媒体脉冲：发出后至少等多少秒才参与（0=立即）').volatile(),
+  mediaPulseMaxSeconds: z.natural().default(120).description('媒体脉冲：发出后超过多少秒不再参与').volatile(),
   proactiveHeatLowMax: z.natural().default(2)
     .description('热量低档上限（低于它就当寒暄处理）').volatile(),
   proactiveHeatHotMin: z.natural().default(3)
@@ -444,6 +449,8 @@ export const DEFAULTS: Config = {
   proactiveQuietHours: '00:00-08:00',
   proactiveHotMessages: 3,
   proactiveHeatScaling: true,
+  mediaPulseMinSeconds: 30,
+  mediaPulseMaxSeconds: 120,
   proactiveHeatLowMax: 2,
   proactiveHeatHotMin: 3,
   proactiveFreshSeconds: 300,

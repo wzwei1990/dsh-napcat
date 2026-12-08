@@ -2426,33 +2426,31 @@ export class Bridge {
   /** 媒体脉冲：30~120 秒内、群里已有人接、热度达标且未超频时才返回。 */
   private mediaPulseOf(chatKey: string, now: number, tier: string): { kind: 'video' | 'link'; key: string; imagePath?: string; path?: string; age: number; title?: string } | undefined {
     if (tier === 'low') return undefined
-    const uses = (this.mediaUseAt.get(chatKey) ?? []).filter(at => now - at < 60 * 60_000)
-    if (uses.some(at => now - at < 30 * 60_000) || uses.length >= 2) return undefined
-    const afterOf = (at: number): number => (this.chatter.get(chatKey) ?? []).filter(item => item > at).length
+    const minMs = Math.max(0, this.opts.config.mediaPulseMinSeconds) * 1000
+    const maxMs = Math.max(this.opts.config.mediaPulseMinSeconds + 1, this.opts.config.mediaPulseMaxSeconds) * 1000
 
-    // 1) QQ 原生视频：30~120 秒，且群里已有 2 条后续消息
+    // 1) QQ 原生视频：只看时间窗；消息量/频率交给主动发言现有门槛
     const videos = (this.recentVideos.get(chatKey) ?? []).filter(item => now - item.at <= 10 * 60_000)
     const latest = videos[videos.length - 1]
     if (latest !== undefined) {
       const age = now - latest.at
-      if (age >= 30_000 && age <= 120_000 && !this.mediaUsed.has(latest.fileRef)) {
+      if (age >= minMs && age <= maxMs && !this.mediaUsed.has(latest.fileRef)) {
         const result = this.videoResults.get(latest.fileRef)
-        if (result !== undefined && (result.imagePath !== undefined || result.path !== undefined) && afterOf(latest.at) >= 2) {
+        if (result !== undefined && (result.imagePath !== undefined || result.path !== undefined)) {
           return { kind: 'video', key: latest.fileRef, imagePath: result.imagePath, path: result.path, age }
         }
       }
     }
 
-    // 2) B站/抖音卡片：30~120 秒，已有 1 条后续消息就够（卡片本身就是明确分享）
+    // 2) B站/抖音卡片：同样只看时间窗 + 热度，不要求“几条后续消息”
     const bili = this.biliLink.recentWithAt(chatKey)
     const douyin = this.douyinLink.recentWithAt(chatKey)
     const candidates: Array<{ kind: 'bili' | 'douyin'; key: string; title: string; at: number }> = []
     if (bili !== undefined) candidates.push({ kind: 'bili', key: bili.link, title: bili.title, at: bili.at })
     if (douyin !== undefined) candidates.push({ kind: 'douyin', key: douyin.link, title: douyin.title, at: douyin.at })
-    // 后台解析还没完成/失败时，直接用最近消息里的链接兜底；标题可以后补
     for (const item of (this.recentMsgs.get(chatKey) ?? []).slice(-20).reverse()) {
       const age = now - item.at
-      if (age < 30_000 || age > 120_000) continue
+      if (age < minMs || age > maxMs) continue
       const biliLink = extractBiliLink(item.text)
       if (biliLink !== undefined && !candidates.some(c => c.key === biliLink)) {
         candidates.push({ kind: 'bili', key: biliLink, title: '', at: item.at })
@@ -2464,10 +2462,8 @@ export class Bridge {
         break
       }
     }
-    const link = candidates.filter(item => now - item.at >= 30_000 && now - item.at <= 120_000 && !this.mediaUsed.has(item.key)).sort((a, b) => b.at - a.at)[0]
-    if (link !== undefined && afterOf(link.at) >= 1) {
-      return { kind: 'link', key: link.key, age: now - link.at, title: link.title }
-    }
+    const link = candidates.filter(item => now - item.at >= minMs && now - item.at <= maxMs && !this.mediaUsed.has(item.key)).sort((a, b) => b.at - a.at)[0]
+    if (link !== undefined) return { kind: 'link', key: link.key, age: now - link.at, title: link.title }
     return undefined
   }
 
