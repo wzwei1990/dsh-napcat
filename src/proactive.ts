@@ -289,6 +289,8 @@ export function decide(input: {
   mood?: { mood: number; energy: number }
   /** 关系：最近说话的人里最熟/情绪最明显的一个 */
   relation?: { closeness: number; feel: string }
+  /** 媒体脉冲：群里刚发的视频/链接，短暂提高接话意愿 */
+  mediaBoost?: number
 }): Decision {
   const { now, options, state } = input
   const random = input.random ?? Math.random
@@ -367,7 +369,7 @@ export function decide(input: {
   if (baseRate <= 0) return { send: false, reason: 'rate-zero' }
   // 没开热量自适应时保留旧的"聊得越热闹机会越多"（1~3 倍）
   const boost = scaling ? 1 : Math.min(3, Math.max(1, 1 + input.recentOthers / 8))
-  const effectiveRate = baseRate * boost * skipBackoffFactor(state.skipStreak) * rateFactor * relationBoost
+  const effectiveRate = baseRate * boost * skipBackoffFactor(state.skipStreak) * rateFactor * relationBoost * (input.mediaBoost ?? 1)
   const probability = poissonHit(effectiveRate, elapsed)
   const diag = { effectiveRate, effectiveCooldown: cooldownMinutes }
   return random() < probability ? { send: true, reason: 'poisson', ...diag } : { send: false, reason: 'poisson-miss', ...diag }

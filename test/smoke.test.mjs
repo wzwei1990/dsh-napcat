@@ -1987,3 +1987,18 @@ test('订阅轮询：入队保留 coverUrl 和 images', async () => {
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('主动发言：媒体脉冲只小幅提高 λ', async () => {
+  const { decide } = await import('../lib/proactive.js')
+  const now = 1_000_000_000
+  const base = {
+    now, minuteOfDay: 720,
+    options: { enabled: true, ratePerHour: 3, cooldownMinutes: 10, quietHours: '', hotMessages: 1, freshSeconds: 300, heatScaling: false },
+    state: { lastConsiderAt: now - 60_000, lastSpokeAt: 0, sentAt: [], skipStreak: 0 },
+    recentOthers: 6, lastMessageAt: now - 10_000, random: () => 0.99,
+  }
+  const plain = decide(base)
+  const boosted = decide({ ...base, mediaBoost: 1.15 })
+  assert.ok(boosted.effectiveRate > plain.effectiveRate)
+  assert.ok(boosted.effectiveRate < plain.effectiveRate * 1.2)
+})

@@ -167,4 +167,6 @@ export declare function decide(input: {
         closeness: number;
         feel: string;
     };
+    /** 媒体脉冲：群里刚发的视频/链接，短暂提高接话意愿 */
+    mediaBoost?: number;
 }): Decision;

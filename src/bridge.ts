@@ -194,6 +194,9 @@ export class Bridge {
   private readonly recentVideos = new Map<string, Array<{ fileRef: string; at: number }>>()
   /** QQ 视频后台解析缓存：fileRef → 下载/抽帧结果（观察层预热，触发时复用） */
   private readonly videoResults = new Map<string, { at: number; path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string; promise?: Promise<void> }>()
+  /** 媒体脉冲：已用过/最近使用时间，避免每条视频都接 */
+  private readonly mediaUsed = new Set<string>()
+  private readonly mediaUseAt = new Map<string, number[]>()
   /** 已经补解析过的「会话|视频」组合，避免同一条视频被反复下载抽帧。 */
   private readonly parsedVideos = new Set<string>()
   /** 语音识别缓存：fileRef → { path, text }（触发判定与入站处理共用，避免识别两次） */
@@ -1048,6 +1051,7 @@ export class Bridge {
     } catch {
       proactiveRelation = undefined
     }
+    const mediaPulse = this.mediaPulseOf(ref.key, now, heat.tier)
     const decision = decide({
       now,
       minuteOfDay: local.getHours() * 60 + local.getMinutes(),
@@ -1060,6 +1064,7 @@ export class Bridge {
       quietRanges: parseQuietHours(cfg.proactiveQuietHours),
       ...(proactiveMood === undefined ? {} : { mood: proactiveMood }),
       ...(proactiveRelation === undefined ? {} : { relation: proactiveRelation }),
+      ...(mediaPulse === undefined ? {} : { mediaBoost: 1.15 }),
     })
     // 评估记账：心跳里能看到"到底有没有在跑、最后一次为什么没发"
     this.stats.proactiveEvalCount += 1
@@ -1201,6 +1206,7 @@ export class Bridge {
           douyinHint = await this.douyinLink.blockFor(recentDy.link, chat.ref.key)
         }
       }
+      const mediaImage = mediaPulse?.imagePath === undefined ? undefined : await this.admitImage(chat.cwd ?? process.cwd(), mediaPulse.imagePath, 'video-storyboard.png')
       await this.dispatch(chat,
         (biliHint === undefined ? '' : biliHint + '\n\n')
         + (douyinHint === undefined ? '' : douyinHint + '\n\n')
@@ -1209,6 +1215,7 @@ export class Bridge {
         + (memoryBlock === '' ? '' : memoryBlock + '\n\n')
         + (await this.linkHintOf(recent))
         + imageNote
+        + (mediaPulse === undefined ? '' : '【群里刚发的视频】分镜已解析，如果这轮要接话，可以聊画面/内容；不想说就跳过，不要复述时间轴。\n')
         + anchorBlock
         + '[主动发言] 现在是主动插话窗口。\n'
         + '怎么想：先看上面的群设定、长期记忆和完整聊天记录，判断大家在聊什么、聊到哪一步，再决定你要说什么；'
@@ -1226,7 +1233,15 @@ export class Bridge {
 
         + '③ 不要重复别人刚说过的内容，不要总结、不要列点、不要点名；④ 不要抛与本群历史和当前话题无关的新话题；\n'
         + '⑤ 拿不准或觉得这轮插话多余，就只回复 __SKIP__（三个下划线 + SKIP），我会丢弃这条。',
-        latestImage?.blocks ?? [], latestImage?.parts ?? [], 'proactive')
+        [...(latestImage?.blocks ?? []), ...(mediaImage?.blocks ?? [])],
+        [...(latestImage?.parts ?? []), ...(mediaImage?.part === undefined ? [] : [mediaImage.part])], 'proactive')
+      if (mediaPulse !== undefined) {
+        this.mediaUsed.add(mediaPulse.fileRef)
+        const uses = (this.mediaUseAt.get(ref.key) ?? []).filter(at => now - at < 60 * 60_000)
+        uses.push(now)
+        this.mediaUseAt.set(ref.key, uses)
+        this.opts.log('info', '媒体脉冲使用: ' + ref.key + '（视频 ' + Math.round(mediaPulse.age / 1000) + 's）')
+      }
       this.opts.log('info', '主动发言已触发: ' + ref.key + '（' + decision.reason + '）')
     } catch (error) {
       this.pendingProactive.delete(ref.key)
@@ -2406,6 +2421,25 @@ export class Bridge {
    * 下载一个 QQ 视频并抽 9 格分镜（有 dsh-bili 时），把结果推进 notes/blocks/parts。
    * 触发链路和「最近视频补解析」共用这一段，避免两处逻辑漂移。
    */
+  /** 媒体脉冲：30~120 秒内、群里已有人接、热度达标且未超频时才返回。 */
+  private mediaPulseOf(chatKey: string, now: number, tier: string): { fileRef: string; imagePath?: string; path?: string; age: number } | undefined {
+    const videos = (this.recentVideos.get(chatKey) ?? []).filter(item => now - item.at <= 10 * 60_000)
+    const latest = videos[videos.length - 1]
+    if (latest === undefined) return undefined
+    const age = now - latest.at
+    if (age < 30_000 || age > 120_000) return undefined
+    if (this.mediaUsed.has(latest.fileRef)) return undefined
+    const result = this.videoResults.get(latest.fileRef)
+    if (result === undefined || (result.imagePath === undefined && result.path === undefined)) return undefined
+    // 视频发出后群里至少 2 条他人消息，才认为“有人接”
+    const after = (this.chatter.get(chatKey) ?? []).filter(at => at > latest.at).length
+    if (after < 2) return undefined
+    if (tier === 'low') return undefined
+    const uses = (this.mediaUseAt.get(chatKey) ?? []).filter(at => now - at < 60 * 60_000)
+    if (uses.some(at => now - at < 30 * 60_000) || uses.length >= 2) return undefined
+    return { fileRef: latest.fileRef, imagePath: result.imagePath, path: result.path, age }
+  }
+
   /** 后台解析 QQ 视频：下载 + 分镜，按 fileRef 去重；观察层与触发层共用。 */
   private async ensureVideoParsed(fileRef: string, cwd: string, inbox: string): Promise<{ path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string }> {
     const now = Date.now()
@@ -3977,7 +4011,7 @@ export class Bridge {
       return ''
     }
     try {
-      const catalog = await this.memeLib().catalog(2)
+      const catalog = await this.memeLib().catalog(3, new Set(this.recentMemeFiles))
       if (catalog.length === 0) {
         this.memeCatalogCache = { text: '', at: Date.now() }
         return ''

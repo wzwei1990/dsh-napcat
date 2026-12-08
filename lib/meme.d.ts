@@ -55,7 +55,7 @@ export declare class MemeLibrary {
      * 图库目录摘要：每个分类的张数 + 几条示例描述。
      * 给模型看"库里有什么"，避免它凭空编描述导致匹配不上。
      */
-    catalog(samplesPerTag?: number): Promise<Array<{
+    catalog(samplesPerTag?: number, avoidFiles?: ReadonlySet<string>, random?: () => number): Promise<Array<{
         tag: string;
         count: number;
         samples: string[];

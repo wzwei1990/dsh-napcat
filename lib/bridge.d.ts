@@ -121,6 +121,9 @@ export declare class Bridge {
     private readonly recentVideos;
     /** QQ 视频后台解析缓存：fileRef → 下载/抽帧结果（观察层预热，触发时复用） */
     private readonly videoResults;
+    /** 媒体脉冲：已用过/最近使用时间，避免每条视频都接 */
+    private readonly mediaUsed;
+    private readonly mediaUseAt;
     /** 已经补解析过的「会话|视频」组合，避免同一条视频被反复下载抽帧。 */
     private readonly parsedVideos;
     /** 语音识别缓存：fileRef → { path, text }（触发判定与入站处理共用，避免识别两次） */
@@ -358,6 +361,8 @@ export declare class Bridge {
      * 下载一个 QQ 视频并抽 9 格分镜（有 dsh-bili 时），把结果推进 notes/blocks/parts。
      * 触发链路和「最近视频补解析」共用这一段，避免两处逻辑漂移。
      */
+    /** 媒体脉冲：30~120 秒内、群里已有人接、热度达标且未超频时才返回。 */
+    private mediaPulseOf;
     /** 后台解析 QQ 视频：下载 + 分镜，按 fileRef 去重；观察层与触发层共用。 */
     private ensureVideoParsed;
     private parseVideoFile;
