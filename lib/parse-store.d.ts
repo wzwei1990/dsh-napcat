@@ -14,6 +14,8 @@ export interface ParseEntry<T = unknown> {
     storyboard?: string;
     parsedAt: number;
     usedAt?: number;
+    /** 媒体脉冲命中日志是否已打过（只用于日志去重） */
+    hitLogged?: boolean;
     expiresAt: number;
     error?: string;
     inflight?: Promise<T | undefined>;
