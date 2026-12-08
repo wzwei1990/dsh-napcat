@@ -19,6 +19,7 @@ import { bumpImageFreq, imageKey, loadImageFreq } from '../lib/imagefreq.js'
 import { DEFAULT_CARD, loadCard, parseCharacterCard, renderPersona, seedPersonaDir } from '../lib/persona.js'
 import { listCardsInDir, readCardInDir, validCardName, writeCardInDir } from '../lib/personacard.js'
 import { extractMediaLink, lyricPreview, neteaseSongId, parseOpenGraph, renderLinkBlock } from '../lib/links.js'
+import { ParseStore } from '../lib/parse-store.js'
 
 const config = {
   adminUsers: ['10001'],
@@ -1815,14 +1816,14 @@ test('抖音上下文块：标题/作者/时长/点赞/简介/链接', async () 
 
 test('抖音链接：dshBili 服务缺失时静默跳过', async () => {
   const { DouyinLink } = await import('../lib/douyinlink.js')
-  const link = new DouyinLink({ ctx: { get: () => undefined }, enabled: true, log: () => {} })
+  const link = new DouyinLink({ ctx: { get: () => undefined }, enabled: true, store: new ParseStore(), log: () => {} })
   assert.equal(await link.blockFor('https://v.douyin.com/abc/'), undefined)
 })
 
 test('抖音链接：有服务时注入 + 记住最近视频', async () => {
   const { DouyinLink } = await import('../lib/douyinlink.js')
   const svc = { douyinMeta: async () => ({ title: 'T', uploader: 'U', durationSec: 12, url: 'https://www.douyin.com/video/1' }) }
-  const link = new DouyinLink({ ctx: { get: () => svc }, enabled: true, log: () => {} })
+  const link = new DouyinLink({ ctx: { get: () => svc }, enabled: true, store: new ParseStore(), log: () => {} })
   const block = await link.blockFor('https://www.douyin.com/video/1', 'group:1')
   assert.ok(block?.includes('【抖音视频】T'))
   const recent = link.recentOf('group:1')
@@ -1838,7 +1839,7 @@ test('抖音链接：有 douyinAnalyze 时自动带分镜', async () => {
       storyboard: { imagePath: 'C:/tmp/story.png', timeline: [{ index: 1, label: '00:01' }] },
     }),
   }
-  const link = new DouyinLink({ ctx: { get: () => svc }, enabled: true, log: () => {} })
+  const link = new DouyinLink({ ctx: { get: () => svc }, enabled: true, store: new ParseStore(), log: () => {} })
   const block = await link.blockFor('https://www.douyin.com/video/1', 'group:1')
   assert.ok(block?.includes('画面分镜'))
   assert.ok(block?.includes('C:/tmp/story.png'))
@@ -1851,7 +1852,7 @@ test('抖音链接：分析失败时退回元数据，不抛错', async () => {
     douyinMeta: async () => ({ title: 'M', url: 'https://www.douyin.com/video/1' }),
     douyinAnalyze: async () => { throw new Error('boom') },
   }
-  const link = new DouyinLink({ ctx: { get: () => svc }, enabled: true, log: () => {} })
+  const link = new DouyinLink({ ctx: { get: () => svc }, enabled: true, store: new ParseStore(), log: () => {} })
   const block = await link.blockFor('https://www.douyin.com/video/1')
   assert.ok(block?.includes('【抖音视频】M'))
   assert.ok(!block?.includes('画面分镜'))

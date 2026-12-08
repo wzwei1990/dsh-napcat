@@ -119,11 +119,11 @@ export declare class Bridge {
     private readonly chats;
     /** 每个会话最近发过的视频（触发消息不带媒体时用来补解析）。 */
     private readonly recentVideos;
-    /** QQ 视频后台解析缓存：fileRef → 下载/抽帧结果（观察层预热，触发时复用） */
-    private readonly videoResults;
-    /** 媒体脉冲：已用过/最近使用时间，避免每条视频都接 */
-    private readonly mediaUsed;
-    private readonly mediaUseAt;
+    /**
+     * 统一解析缓存：B站 / 抖音 / QQ 视频共用同一份（一份解析结果，多处复用）。
+     * key = 规范化 URL 或 fileRef；成功 30 分钟、失败 2 分钟负缓存，同 key 并发只解析一次。
+     */
+    private readonly parseStore;
     /** 已经补解析过的「会话|视频」组合，避免同一条视频被反复下载抽帧。 */
     private readonly parsedVideos;
     /** 语音识别缓存：fileRef → { path, text }（触发判定与入站处理共用，避免识别两次） */
@@ -362,9 +362,16 @@ export declare class Bridge {
      * 触发链路和「最近视频补解析」共用这一段，避免两处逻辑漂移。
      */
     /** 媒体脉冲：30~120 秒内、群里已有人接、热度达标且未超频时才返回。 */
+    private noteMediaPulse;
     private mediaPulseOf;
-    /** 后台解析 QQ 视频：下载 + 分镜，按 fileRef 去重；观察层与触发层共用。 */
+    /**
+     * 后台解析 QQ 视频：下载 + 分镜。结果进统一 ParseStore（kind=qq-video，key=fileRef），
+     * 观察层与触发层共用同一份，同 fileRef 并发也只解析一次。
+     * 下载失败抛错 → 2 分钟负缓存；已下载但抽帧失败不算解析失败（视频本身还能给模型/用户）。
+     */
     private ensureVideoParsed;
+    /** 真正做下载 + 分镜的那一步（只在 ParseStore 没命中时调用）。 */
+    private loadVideo;
     private parseVideoFile;
     /** 记住本会话最近出现的视频（观察层用它，触发时即使这条消息不带视频也能补解析）。 */
     private rememberRecentVideo;

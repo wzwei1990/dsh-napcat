@@ -9,6 +9,7 @@
  * 然后明确要求：像看过一样随口聊，不要播报、不要贴链接。
  */
 import type { Context } from '@deepseek-ai/cordis';
+import type { ParseStore } from './parse-store.js';
 /** dshBili 暴露的服务（只依赖这一小部分） */
 export interface BiliService {
     danmaku?: (input: string, options?: {
@@ -98,6 +99,8 @@ export interface BiliContextOptions {
     subtitleChars: number;
     /** 是否抽分镜（需要 dsh-bili 的 storyboard 能力 + ffmpeg） */
     storyboard: boolean;
+    /** 统一解析缓存（B站/抖音/QQ视频共用同一份实例；同一链接只解析一次） */
+    store: ParseStore;
     log: (level: 'debug' | 'info' | 'warn', message: string) => void;
 }
 export declare class BiliLink {
@@ -105,17 +108,23 @@ export declare class BiliLink {
     private lastWarnAt;
     constructor(options: BiliContextOptions);
     private service;
-    /** 消息里有 B 站链接就返回注入块；失败/无服务静默返回 undefined */
-    /** 最近解析过的链接（按会话缓存，解决"没 @ 我时本来就没人解析"的问题） */
+    /** 最近发过的链接（按会话）：只记 link + 时间，解析结果统一放在 ParseStore */
     private readonly recent;
-    private readonly parsing;
+    /** 该链接已解析出的标题（来自 ParseStore；没解析过就是空串） */
+    private titleOf;
     /**
-     * 观察层用：看到 B 站链接就**后台**解析一次（只取弹幕/标题，不做分镜），
-     * 记进 recent 缓存。这样之后被 @ 或主动发言时，能接上"刚才那个视频"。
+     * 解析一个链接（弹幕 + 可选分镜/字幕），只在这里请求网络。
+     * 由 ParseStore 保证同一 key 只跑一次；失败抛错交给它做 2 分钟负缓存。
+     */
+    private load;
+    /**
+     * 观察层用：看到 B 站链接就**后台**解析一次（弹幕 + 可选分镜/字幕），
+     * 结果写进统一 ParseStore，另记一条轻量的"最近链接"（link + 时间）。
+     * 之后被 @ 或主动发言时 blockFor 直接复用同一份结果，不再重复请求。
      * 每个会话 2 分钟内最多一次，失败静默。
      */
     note(chatKey: string, text: string): Promise<void>;
-    /** 该会话最近解析过的视频（10 分钟内有效） */
+    /** 该会话最近发过的视频（10 分钟内有效）；标题从 ParseStore 里取，不在 recent 里重复存 */
     /** 给媒体脉冲用：带解析时间。 */
     recentWithAt(chatKey: string): {
         link: string;

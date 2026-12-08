@@ -6,6 +6,7 @@
  * 拿不到就静默跳过，不影响正常聊天。
  */
 import type { Context } from '@deepseek-ai/cordis'
+import type { ParseStore } from './parse-store.js'
 
 export interface DouyinMetaLike {
   title: string
@@ -36,6 +37,8 @@ export interface DouyinServiceLike {
 export interface DouyinLinkOptions {
   ctx: Context
   enabled: boolean
+  /** 统一解析缓存（B站/抖音/QQ视频共用同一份实例；同一链接只解析一次） */
+  store: ParseStore
   log: (level: 'debug' | 'info' | 'warn', message: string) => void
 }
 
@@ -91,13 +94,16 @@ export function formatDouyinBlock(meta: DouyinMetaLike, storyboard?: DouyinStory
 
 export class DouyinLink {
   private readonly options: DouyinLinkOptions
-  /** 最近解析过的链接（按会话），让"没 @ 我"时也能接上刚才的视频 */
-  private readonly recent = new Map<string, { title: string; url: string; link: string; at: number }>()
-  private readonly cache = new Map<string, { meta: DouyinMetaLike; at: number }>()
-  private readonly analysisCache = new Map<string, { analysis: DouyinAnalysisLike; at: number }>()
+  /** 最近发过的链接（按会话）：只记 link + 时间，解析结果统一放在 ParseStore */
+  private readonly recent = new Map<string, { link: string; at: number }>()
 
   constructor(options: DouyinLinkOptions) {
     this.options = options
+  }
+
+  /** 该链接已解析出的元数据（来自 ParseStore；没解析过就没有） */
+  private metaOf(link: string): DouyinMetaLike | undefined {
+    return this.options.store.get<DouyinAnalysisLike>('douyin', link)?.result?.meta
   }
 
   private service(): DouyinServiceLike | undefined {
@@ -111,42 +117,41 @@ export class DouyinLink {
     }
   }
 
-  private async meta(link: string): Promise<DouyinMetaLike | undefined> {
-    const hit = this.cache.get(link)
-    const now = Date.now()
-    if (hit !== undefined && now - hit.at < 10 * 60_000) return hit.meta
+  /**
+   * 解析一个链接：先做完整分析（带 15s 预算），失败退回元数据。
+   * 网络请求只在这一个地方发生；ParseStore 保证同一 key 只跑一次，
+   * 失败抛错交给它做 2 分钟负缓存。
+   */
+  private async load(link: string): Promise<{ result: DouyinAnalysisLike; block: string }> {
     const service = this.service()
-    const fn = service?.douyinMeta
-    if (fn === undefined) return undefined
-    try {
-      const meta = await fn(link)
-      this.cache.set(link, { meta, at: now })
-      return meta
-    } catch (error) {
-      this.options.log('debug', '抖音链接解析失败（静默）: ' + (error instanceof Error ? error.message : String(error)))
-      return undefined
+    if (service === undefined) throw new Error('没有 dsh-bili 服务')
+    let analysis: DouyinAnalysisLike | undefined
+    const analyze = service.douyinAnalyze
+    if (analyze !== undefined) {
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const guard = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('抖音分析超时 15s')), 15_000)
+        timer.unref?.()
+      })
+      try {
+        analysis = await Promise.race([analyze(link), guard]).finally(() => { if (timer !== undefined) clearTimeout(timer) })
+      } catch (error) {
+        this.options.log('debug', '抖音深度解析失败（退回元数据）: ' + (error instanceof Error ? error.message : String(error)))
+      }
     }
-  }
-
-  /** 抖音完整分析（带 15s 预算；失败退回元数据） */
-  private async analyze(link: string): Promise<DouyinAnalysisLike | undefined> {
-    const hit = this.analysisCache.get(link)
-    const now = Date.now()
-    if (hit !== undefined && now - hit.at < 10 * 60_000) return hit.analysis
-    const service = this.service()
-    const fn = service?.douyinAnalyze
-    if (fn === undefined) return undefined
-    try {
-      const analysis = await Promise.race([
-        fn(link),
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('抖音分析超时 15s')), 15_000)),
-      ])
-      this.analysisCache.set(link, { analysis, at: now })
-      return analysis
-    } catch (error) {
-      this.options.log('debug', '抖音深度解析失败（退回元数据）: ' + (error instanceof Error ? error.message : String(error)))
-      return undefined
+    let meta = analysis?.meta
+    if (meta === undefined) {
+      const fn = service.douyinMeta
+      if (fn === undefined) throw new Error('没有 douyinMeta 能力')
+      try {
+        meta = await fn(link)
+      } catch (error) {
+        this.options.log('debug', '抖音链接解析失败（静默）: ' + (error instanceof Error ? error.message : String(error)))
+        throw error
+      }
     }
+    const result: DouyinAnalysisLike = { meta, storyboard: analysis?.storyboard, audioPath: analysis?.audioPath }
+    return { result, block: formatDouyinBlock(meta, analysis?.storyboard) }
   }
 
   /** 消息里有抖音链接就返回注入块（传 chatKey 时会记进"最近发过"） */
@@ -154,26 +159,29 @@ export class DouyinLink {
     if (!this.options.enabled) return undefined
     const link = extractDouyinLink(text)
     if (link === undefined) return undefined
-    const analysis = await this.analyze(link)
-    const meta = analysis?.meta ?? await this.meta(link)
-    if (meta === undefined) return undefined
-    if (chatKey !== undefined) this.recent.set(chatKey, { title: meta.title, url: meta.url, link, at: Date.now() })
-    this.cache.set(link, { meta, at: Date.now() })
-    return formatDouyinBlock(meta, analysis?.storyboard)
+    if (this.service() === undefined) return undefined
+    // 同一链接只有一份解析结果：note 先解析过就直接复用，不再重复下载/分析
+    const entry = await this.options.store.resolve<DouyinAnalysisLike>('douyin', link, () => this.load(link))
+    const data = entry?.result
+    if (data === undefined) return undefined
+    if (chatKey !== undefined) this.recent.set(chatKey, { link, at: Date.now() })
+    return entry?.block
   }
 
   /** 观察层：看到链接就后台解析一次（不阻塞回复） */
-  async note(chatKey: string, text: string, meta?: DouyinMetaLike): Promise<void> {
+  async note(chatKey: string, text: string): Promise<void> {
     if (!this.options.enabled) return
     const link = extractDouyinLink(text)
     if (link === undefined) return
-    const resolved = meta ?? await this.meta(link)
-    if (resolved === undefined) return
-    this.recent.set(chatKey, { title: resolved.title, url: resolved.url, link, at: Date.now() })
-    this.options.log('info', '后台解析抖音链接：' + resolved.title.slice(0, 40))
+    if (this.service() === undefined) return
+    const entry = await this.options.store.resolve<DouyinAnalysisLike>('douyin', link, () => this.load(link))
+    const data = entry?.result
+    if (data === undefined) return
+    this.recent.set(chatKey, { link, at: Date.now() })
+    this.options.log('info', '后台解析抖音链接：' + data.meta.title.slice(0, 40))
   }
 
-  /** 这个会话最近发过的抖音视频（10 分钟内） */
+  /** 这个会话最近发过的抖音视频（10 分钟内）；标题/地址从 ParseStore 里取，不在 recent 里重复存 */
   recentWithAt(chatKey: string): { title: string; url: string; link: string; at: number } | undefined {
     const hit = this.recent.get(chatKey)
     if (hit === undefined) return undefined
@@ -181,12 +189,13 @@ export class DouyinLink {
       this.recent.delete(chatKey)
       return undefined
     }
-    return hit
+    const meta = this.metaOf(hit.link)
+    return { title: meta?.title ?? '', url: meta?.url ?? hit.link, link: hit.link, at: hit.at }
   }
 
   recentOf(chatKey: string): { title: string; url: string; link: string } | undefined {
-    const hit = this.recent.get(chatKey)
-    if (hit === undefined || Date.now() - hit.at > 10 * 60_000) return undefined
+    const hit = this.recentWithAt(chatKey)
+    if (hit === undefined) return undefined
     return { title: hit.title, url: hit.url, link: hit.link }
   }
 }

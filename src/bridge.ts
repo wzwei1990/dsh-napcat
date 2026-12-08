@@ -51,6 +51,8 @@ import { MemoryStore } from './memory.js'
 import { GameWiki } from './gamewiki.js'
 import { BiliLink, extractBiliLink } from './bililink.js'
 import { DouyinLink, extractDouyinLink } from './douyinlink.js'
+import { ParseStore } from './parse-store.js'
+import type { ParseKind } from './parse-store.js'
 import { extractHeyboxLink, fetchHeyboxPost, renderHeyboxBlock } from './heybox.js'
 import { formatItem } from './bilipush.js'
 import { workspaceDirFor } from './workspace.js'
@@ -170,6 +172,14 @@ export interface BridgeOptions {
   subscriptions?: { store: SubscriptionStore; registry: ProviderRegistry }
 }
 
+/** QQ 视频解析结果：下载到本地的路径 + 可选分镜（存在 ParseStore('qq-video', fileRef) 里） */
+interface QqVideoParse {
+  path?: string
+  imagePath?: string
+  timeline?: Array<{ index: number; label: string }>
+  error?: string
+}
+
 export class Bridge {
   /** 群/私聊记忆（一群一目录 + mnemon 长期记忆）。 */
   private readonly mem: MemoryStore
@@ -192,11 +202,11 @@ export class Bridge {
   private readonly chats = new Map<string, ChatState>()
   /** 每个会话最近发过的视频（触发消息不带媒体时用来补解析）。 */
   private readonly recentVideos = new Map<string, Array<{ fileRef: string; at: number }>>()
-  /** QQ 视频后台解析缓存：fileRef → 下载/抽帧结果（观察层预热，触发时复用） */
-  private readonly videoResults = new Map<string, { at: number; path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string; promise?: Promise<void> }>()
-  /** 媒体脉冲：已用过/最近使用时间，避免每条视频都接 */
-  private readonly mediaUsed = new Set<string>()
-  private readonly mediaUseAt = new Map<string, number[]>()
+  /**
+   * 统一解析缓存：B站 / 抖音 / QQ 视频共用同一份（一份解析结果，多处复用）。
+   * key = 规范化 URL 或 fileRef；成功 30 分钟、失败 2 分钟负缓存，同 key 并发只解析一次。
+   */
+  private readonly parseStore = new ParseStore()
   /** 已经补解析过的「会话|视频」组合，避免同一条视频被反复下载抽帧。 */
   private readonly parsedVideos = new Set<string>()
   /** 语音识别缓存：fileRef → { path, text }（触发判定与入站处理共用，避免识别两次） */
@@ -225,9 +235,10 @@ export class Bridge {
       enabled: opts.config.biliEnabled,
       subtitleChars: opts.config.biliSubtitleChars,
       storyboard: opts.config.biliStoryboard,
+      store: this.parseStore,
       log: opts.log,
     })
-    this.douyinLink = new DouyinLink({ ctx: opts.ctx, enabled: true, log: opts.log })
+    this.douyinLink = new DouyinLink({ ctx: opts.ctx, enabled: true, store: this.parseStore, log: opts.log })
     const memoryRoot = normalizePath(join(normalizePath(opts.config.workspacePath) || process.cwd(), 'memory'))
     this.pstate = new PersonaStateStore({ root: memoryRoot, log: opts.log })
     this.unified = new UnifiedStore(memoryRoot)
@@ -408,7 +419,7 @@ export class Bridge {
     const inboxDirBg = join(cwd, 'napcat-inbox')
     for (const seg of segments.filter(item => item.type === 'video').slice(0, 2)) {
       const fileRef = String((seg.data as { file?: unknown }).file ?? '')
-      if (fileRef !== '') void this.ensureVideoParsed(fileRef, cwd, inboxDirBg)
+      if (fileRef !== '') void this.ensureVideoParsed(fileRef, inboxDirBg)
     }
     for (const face of faces.slice(0, 3)) {
       const name = String((face.data as { id?: unknown; name?: unknown }).name ?? (face.data as { id?: unknown }).id ?? '')
@@ -1238,10 +1249,7 @@ export class Bridge {
         [...(latestImage?.blocks ?? []), ...(mediaImage?.blocks ?? [])],
         [...(latestImage?.parts ?? []), ...(mediaImage?.part === undefined ? [] : [mediaImage.part])], 'proactive')
       if (mediaPulse !== undefined) {
-        this.mediaUsed.add(mediaPulse.key)
-        const uses = (this.mediaUseAt.get(ref.key) ?? []).filter(at => now - at < 60 * 60_000)
-        uses.push(now)
-        this.mediaUseAt.set(ref.key, uses)
+        this.parseStore.markUsed(mediaPulse.parseKind, mediaPulse.key)
         this.opts.log('info', '媒体脉冲使用: ' + ref.key + '（视频 ' + Math.round(mediaPulse.age / 1000) + 's）')
       }
       this.opts.log('info', '主动发言已触发: ' + ref.key + '（' + decision.reason + '）')
@@ -2424,7 +2432,13 @@ export class Bridge {
    * 触发链路和「最近视频补解析」共用这一段，避免两处逻辑漂移。
    */
   /** 媒体脉冲：30~120 秒内、群里已有人接、热度达标且未超频时才返回。 */
-  private mediaPulseOf(chatKey: string, now: number, tier: string): { kind: 'video' | 'link'; key: string; imagePath?: string; path?: string; age: number; title?: string } | undefined {
+  private noteMediaPulse(key: string, kind: ParseKind, age: number): void {
+    // 真正"用过"才 markUsed（下面主动发言成功投递时才写），这里只打一条日志
+    if (this.parseStore.used(kind, key)) return
+    this.opts.log('info', '媒体脉冲命中: ' + (kind === 'qq-video' ? '视频' : '链接') + '（' + Math.round(age / 1000) + 's，λ×1.15）')
+  }
+
+  private mediaPulseOf(chatKey: string, now: number, tier: string): { kind: 'video' | 'link'; parseKind: ParseKind; key: string; imagePath?: string; path?: string; age: number; title?: string } | undefined {
     if (tier === 'low') return undefined
     const minMs = Math.max(0, this.opts.config.mediaPulseMinSeconds) * 1000
     const maxMs = Math.max(this.opts.config.mediaPulseMinSeconds + 1, this.opts.config.mediaPulseMaxSeconds) * 1000
@@ -2434,10 +2448,11 @@ export class Bridge {
     const latest = videos[videos.length - 1]
     if (latest !== undefined) {
       const age = now - latest.at
-      if (age >= minMs && age <= maxMs && !this.mediaUsed.has(latest.fileRef)) {
-        const result = this.videoResults.get(latest.fileRef)
+      if (age >= minMs && age <= maxMs && !this.parseStore.used('qq-video', latest.fileRef)) {
+        const result = this.parseStore.get<QqVideoParse>('qq-video', latest.fileRef)?.result
         if (result !== undefined && (result.imagePath !== undefined || result.path !== undefined)) {
-          return { kind: 'video', key: latest.fileRef, imagePath: result.imagePath, path: result.path, age }
+          this.noteMediaPulse(latest.fileRef, 'qq-video', age)
+          return { kind: 'video', parseKind: 'qq-video', key: latest.fileRef, imagePath: result.imagePath, path: result.path, age }
         }
       }
     }
@@ -2462,60 +2477,70 @@ export class Bridge {
         break
       }
     }
-    const link = candidates.filter(item => now - item.at >= minMs && now - item.at <= maxMs && !this.mediaUsed.has(item.key)).sort((a, b) => b.at - a.at)[0]
-    if (link !== undefined) return { kind: 'link', key: link.key, age: now - link.at, title: link.title }
+    const link = candidates
+      .filter(item => now - item.at >= minMs && now - item.at <= maxMs && !this.parseStore.used(item.kind, item.key))
+      .sort((a, b) => b.at - a.at)[0]
+    if (link !== undefined) {
+      this.noteMediaPulse(link.key, link.kind, now - link.at)
+      return { kind: 'link', parseKind: link.kind, key: link.key, age: now - link.at, title: link.title }
+    }
     return undefined
   }
 
-  /** 后台解析 QQ 视频：下载 + 分镜，按 fileRef 去重；观察层与触发层共用。 */
-  private async ensureVideoParsed(fileRef: string, cwd: string, inbox: string): Promise<{ path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string }> {
-    const now = Date.now()
-    const existing = this.videoResults.get(fileRef)
-    if (existing !== undefined && now - existing.at < 30 * 60_000) {
-      if (existing.promise !== undefined) await existing.promise
-      return { path: existing.path, imagePath: existing.imagePath, timeline: existing.timeline, error: existing.error }
-    }
-    const entry: { at: number; path?: string; imagePath?: string; timeline?: Array<{ index: number; label: string }>; error?: string; promise?: Promise<void> } = { at: now }
-    this.videoResults.set(fileRef, entry)
-    entry.promise = (async () => {
-      try {
-        const isHttp = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//i.test(v)
-        const fileName = nameFromRef(fileRef, 'video.mp4')
-        const info = await this.opts.conn.call<{ base64?: string; url?: string; file?: string }>('get_file', { file: fileRef })
-        let savedPath: string | undefined
-        if (isHttp(info?.url)) {
-          const saved = await downloadToFileStream(info.url, inbox, fileName, DEFAULT_MAX_VIDEO_BYTES)
-          savedPath = saved.path
-        } else if (typeof info?.base64 === 'string' && info.base64 !== '') {
-          const buffer = base64UrlToBuffer(info.base64)
-          if (buffer.byteLength > DEFAULT_MAX_VIDEO_BYTES) throw new Error('视频超过上限')
-          savedPath = join(inbox, Date.now().toString(36) + '-' + fileName)
-          await writeFile(savedPath, buffer)
-        } else if (typeof info?.url === 'string' && info.url !== '') {
-          throw new Error('NapCat 只给了它本机的路径（' + info.url + '），跨机器取不到')
-        }
-        if (savedPath === undefined) throw new Error('get_file 没有可下载的视频地址')
-        entry.path = savedPath
-        this.opts.log('info', '后台解析视频 → ' + savedPath)
-        const bili = this.opts.ctx.get?.('dshBili') as { storyboard?: (input: string) => Promise<{ imagePath: string; timeline: Array<{ index: number; label: string }> }> } | undefined
-        if (bili?.storyboard === undefined || !this.opts.config.biliStoryboard) return
-        const shot = await Promise.race([
-          bili.storyboard(savedPath),
-          new Promise<never>((_resolve, reject) => {
-            const timer = setTimeout(() => reject(new Error('抽帧超时（90s）')), 90_000)
-            timer.unref?.()
-          }),
-        ])
-        entry.imagePath = shot.imagePath
-        entry.timeline = shot.timeline
-        this.opts.log('info', '视频分镜完成 → ' + shot.imagePath)
-      } catch (error) {
-        entry.error = describe(error)
-        this.opts.log('debug', '后台解析视频失败: ' + entry.error)
+  /**
+   * 后台解析 QQ 视频：下载 + 分镜。结果进统一 ParseStore（kind=qq-video，key=fileRef），
+   * 观察层与触发层共用同一份，同 fileRef 并发也只解析一次。
+   * 下载失败抛错 → 2 分钟负缓存；已下载但抽帧失败不算解析失败（视频本身还能给模型/用户）。
+   */
+  private async ensureVideoParsed(fileRef: string, inbox: string): Promise<QqVideoParse> {
+    const entry = await this.parseStore.resolve<QqVideoParse>('qq-video', fileRef, () => this.loadVideo(fileRef, inbox))
+    if (entry === undefined) return {}
+    return entry.result ?? { error: entry.error }
+  }
+
+  /** 真正做下载 + 分镜的那一步（只在 ParseStore 没命中时调用）。 */
+  private async loadVideo(fileRef: string, inbox: string): Promise<{ result: QqVideoParse }> {
+    const isHttp = (v: unknown): v is string => typeof v === 'string' && /^https?:\/\//i.test(v)
+    const fileName = nameFromRef(fileRef, 'video.mp4')
+    let savedPath: string | undefined
+    try {
+      const info = await this.opts.conn.call<{ base64?: string; url?: string; file?: string }>('get_file', { file: fileRef })
+      if (isHttp(info?.url)) {
+        const saved = await downloadToFileStream(info.url, inbox, fileName, DEFAULT_MAX_VIDEO_BYTES)
+        savedPath = saved.path
+      } else if (typeof info?.base64 === 'string' && info.base64 !== '') {
+        const buffer = base64UrlToBuffer(info.base64)
+        if (buffer.byteLength > DEFAULT_MAX_VIDEO_BYTES) throw new Error('视频超过上限')
+        savedPath = join(inbox, Date.now().toString(36) + '-' + fileName)
+        await writeFile(savedPath, buffer)
+      } else if (typeof info?.url === 'string' && info.url !== '') {
+        throw new Error('NapCat 只给了它本机的路径（' + info.url + '），跨机器取不到')
       }
-    })()
-    await entry.promise
-    return { path: entry.path, imagePath: entry.imagePath, timeline: entry.timeline, error: entry.error }
+      if (savedPath === undefined) throw new Error('get_file 没有可下载的视频地址')
+    } catch (error) {
+      this.opts.log('debug', '后台解析视频失败: ' + describe(error))
+      throw error
+    }
+    const result: QqVideoParse = { path: savedPath }
+    this.opts.log('info', '后台解析视频 → ' + savedPath)
+    const bili = this.opts.ctx.get?.('dshBili') as { storyboard?: (input: string) => Promise<{ imagePath: string; timeline: Array<{ index: number; label: string }> }> } | undefined
+    if (bili?.storyboard === undefined || !this.opts.config.biliStoryboard) return { result }
+    try {
+      const shot = await Promise.race([
+        bili.storyboard(savedPath),
+        new Promise<never>((_resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('抽帧超时（90s）')), 90_000)
+          timer.unref?.()
+        }),
+      ])
+      result.imagePath = shot.imagePath
+      result.timeline = shot.timeline
+      this.opts.log('info', '视频分镜完成 → ' + shot.imagePath)
+    } catch (error) {
+      result.error = describe(error)
+      this.opts.log('debug', '后台解析视频失败: ' + result.error)
+    }
+    return { result }
   }
 
   private async parseVideoFile(
@@ -2526,7 +2551,7 @@ export class Bridge {
     blocks: ContentBlock[],
     parts: Array<Record<string, unknown>>,
   ): Promise<void> {
-    const result = await this.ensureVideoParsed(fileRef, cwd, inbox)
+    const result = await this.ensureVideoParsed(fileRef, inbox)
     if (result.path === undefined) throw new Error(result.error ?? '视频解析失败')
     this.opts.log('info', '收到视频 → ' + result.path)
     if (result.imagePath !== undefined && result.timeline !== undefined) {

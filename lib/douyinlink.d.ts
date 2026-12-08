@@ -6,6 +6,7 @@
  * 拿不到就静默跳过，不影响正常聊天。
  */
 import type { Context } from '@deepseek-ai/cordis';
+import type { ParseStore } from './parse-store.js';
 export interface DouyinMetaLike {
     title: string;
     uploader?: string;
@@ -34,6 +35,8 @@ export interface DouyinServiceLike {
 export interface DouyinLinkOptions {
     ctx: Context;
     enabled: boolean;
+    /** 统一解析缓存（B站/抖音/QQ视频共用同一份实例；同一链接只解析一次） */
+    store: ParseStore;
     log: (level: 'debug' | 'info' | 'warn', message: string) => void;
 }
 /** 从一段文本里抽第一个抖音链接 */
@@ -42,20 +45,23 @@ export declare function extractDouyinLink(text: string): string | undefined;
 export declare function formatDouyinBlock(meta: DouyinMetaLike, storyboard?: DouyinStoryboardLike): string;
 export declare class DouyinLink {
     private readonly options;
-    /** 最近解析过的链接（按会话），让"没 @ 我"时也能接上刚才的视频 */
+    /** 最近发过的链接（按会话）：只记 link + 时间，解析结果统一放在 ParseStore */
     private readonly recent;
-    private readonly cache;
-    private readonly analysisCache;
     constructor(options: DouyinLinkOptions);
+    /** 该链接已解析出的元数据（来自 ParseStore；没解析过就没有） */
+    private metaOf;
     private service;
-    private meta;
-    /** 抖音完整分析（带 15s 预算；失败退回元数据） */
-    private analyze;
+    /**
+     * 解析一个链接：先做完整分析（带 15s 预算），失败退回元数据。
+     * 网络请求只在这一个地方发生；ParseStore 保证同一 key 只跑一次，
+     * 失败抛错交给它做 2 分钟负缓存。
+     */
+    private load;
     /** 消息里有抖音链接就返回注入块（传 chatKey 时会记进"最近发过"） */
     blockFor(text: string, chatKey?: string): Promise<string | undefined>;
     /** 观察层：看到链接就后台解析一次（不阻塞回复） */
-    note(chatKey: string, text: string, meta?: DouyinMetaLike): Promise<void>;
-    /** 这个会话最近发过的抖音视频（10 分钟内） */
+    note(chatKey: string, text: string): Promise<void>;
+    /** 这个会话最近发过的抖音视频（10 分钟内）；标题/地址从 ParseStore 里取，不在 recent 里重复存 */
     recentWithAt(chatKey: string): {
         title: string;
         url: string;
