@@ -3353,8 +3353,8 @@ export class Bridge {
     let pending: unknown
     try {
       pending = chat.agent.followup(createUserMessage({
-        // 图片块放在文本之前（与 dsh-qqbot 一致；text 在前时日志里只剩 text）
-        content: [...blocks, { type: 'text', text }],
+        // 当前消息文字在前，图片跟随；避免所有图都跑到文字前面导致图文对不上
+        content: [{ type: 'text', text }, ...blocks],
         source: { kind: 'plugin:dsh-napcat' },
       }))
       chat.busy = true
