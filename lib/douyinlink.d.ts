@@ -37,6 +37,8 @@ export interface DouyinLinkOptions {
     enabled: boolean;
     /** 统一解析缓存（B站/抖音/QQ视频共用同一份实例；同一链接只解析一次） */
     store: ParseStore;
+    /** recentOf 的上下文窗口（毫秒） */
+    contextTtlMs?: number;
     log: (level: 'debug' | 'info' | 'warn', message: string) => void;
 }
 /** 从一段文本里抽第一个抖音链接 */

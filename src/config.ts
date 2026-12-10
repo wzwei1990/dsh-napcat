@@ -115,6 +115,8 @@ export interface Config {
   biliSubtitleChars: number
   /** B 站链接是否也抽分镜（画面兜底，需 ffmpeg） */
   biliStoryboard: boolean
+  /** 图片/视频/链接进入上下文的统一时间窗（分钟）。 */
+  mediaContextMinutes: number
   /** 是否接收 B 站 UP 更新推送（由 dsh-bili 订阅产生） */
   /** 订阅轮询总开关（订阅表在 napcat 这里） */
   subscriptionEnabled: boolean
@@ -290,6 +292,8 @@ export const Config: Z<Config> = z.object({
     .description('群里出现 B 站链接时，解析视频（弹幕/字幕）后注入上下文，让机器人能接话').volatile(),
   biliSubtitleChars: z.natural().default(400)
     .description('有字幕时附带多少字（0=不取字幕）').volatile(),
+  mediaContextMinutes: z.natural().default(15)
+    .description('媒体上下文窗口（分钟）：窗口内图片/视频/链接都给模型，窗口外不注入').volatile(),
   biliStoryboard: z.boolean().default(true)
     .description('B 站链接也抽分镜图（需要 dsh-bili + ffmpeg）').volatile(),
   subscriptionEnabled: z.boolean().default(true)
@@ -415,6 +419,7 @@ export const DEFAULTS: Config = {
   gameWikiEnabled: false,
   biliEnabled: true,
   biliSubtitleChars: 400,
+  mediaContextMinutes: 15,
   biliStoryboard: true,
   subscriptionEnabled: true,
   subscriptionIntervalMinutes: 10,

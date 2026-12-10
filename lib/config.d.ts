@@ -110,6 +110,8 @@ export interface Config {
     biliSubtitleChars: number;
     /** B 站链接是否也抽分镜（画面兜底，需 ffmpeg） */
     biliStoryboard: boolean;
+    /** 图片/视频/链接进入上下文的统一时间窗（分钟）。 */
+    mediaContextMinutes: number;
     /** 是否接收 B 站 UP 更新推送（由 dsh-bili 订阅产生） */
     /** 订阅轮询总开关（订阅表在 napcat 这里） */
     subscriptionEnabled: boolean;
