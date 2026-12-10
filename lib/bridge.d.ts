@@ -490,6 +490,8 @@ export declare class Bridge {
      *   - workspacePath 留空时，以宿主 cwd 为基准目录
      */
     private cwdFor;
+    /** 按文字里的 [图片: path] 原位置插图；路径不存在/已发过则保留文字。 */
+    private interleaveImageMarkers;
     private dispatch;
     /**
      * append 冲突后的延迟重投（指数退避 400ms→4s，最多 6 次）。
