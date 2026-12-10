@@ -119,7 +119,7 @@ export declare class Bridge {
     private readonly chats;
     /** 每个会话最近发过的视频（触发消息不带媒体时用来补解析）。 */
     private readonly recentVideos;
-    /** 已进过上下文联系表的图片路径，避免连续几轮重复拼同一批图 */
+    /** 已附图路径 -> 时间，持久化到会话目录；超过媒体窗口自动清理 */
     private readonly sheetSeen;
     /**
      * 统一解析缓存：B站 / 抖音 / QQ 视频共用同一份（一份解析结果，多处复用）。
@@ -334,8 +334,6 @@ export declare class Bridge {
      * 最近几条里最新的一张已缓存图片 → 附件块。
      * 主动发言没有"当前消息"，只有记录里的路径；把图直接附上，模型就一定会看到。
      */
-    /** 上下文图片 -> 逐张附件；每张图前插来源标注，文字与图片按序交错。 */
-    private contextImageAttachments;
     private latestImageOf;
     /**
      * 把本地图片交给宿主附件准入，产出 image content block。
@@ -490,7 +488,9 @@ export declare class Bridge {
      *   - workspacePath 留空时，以宿主 cwd 为基准目录
      */
     private cwdFor;
-    /** 按文字里的 [图片: path] 原位置插图；路径不存在/已发过则保留文字。 */
+    private loadSheetSeen;
+    private saveSheetSeen;
+    /** 按文字里的 [图片: path] 原位置插图；路径不存在/已发过/超出媒体窗口则保留文字。 */
     private interleaveImageMarkers;
     private dispatch;
     /**
