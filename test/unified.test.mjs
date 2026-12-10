@@ -51,11 +51,12 @@ test('统一记忆图：归档写摘要/事实/人物，并给事件连人物', 
   const root = await mkdtemp(join(tmpdir(), 'napcat-unified-archive-'))
   try {
     const store = new UnifiedStore(root)
+    const recentDay = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10)
     const memory = await store.applyArchive('group:1', '大肥鱼', {
       summary: '阿杰换工作了',
       people: [{ name: '阿杰', style: '做后端' }],
       setting: [{ text: '群主叫帅哥' }],
-      event: [{ text: '阿杰宣布换工作', when: '2026-12-03' }],
+      event: [{ text: '阿杰宣布换工作', when: recentDay }],
     })
     assert.equal(memory.summary.text, '阿杰换工作了')
     assert.ok(store.personOf(memory, '阿杰') !== undefined)
