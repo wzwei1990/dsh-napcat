@@ -2270,12 +2270,18 @@ export class Bridge {
    * 最近几条里最新的一张已缓存图片 → 附件块。
    * 主动发言没有"当前消息"，只有记录里的路径；把图直接附上，模型就一定会看到。
    */
-  /** 上下文图片 -> 逐张附件；只带新图（当前消息引用的旧图除外）。聊天里不拼图，避免丢失发送者/消息对应关系。 */
+  /** 上下文图片 -> 逐张附件；每张图前插来源标注，文字与图片按序交错。 */
   private async contextImageAttachments(chat: ChatState, recent: readonly string[], currentPaths: readonly string[]): Promise<{ blocks: ContentBlock[]; parts: Array<Record<string, unknown>> } | undefined> {
     if (chat.cwd === undefined) return undefined
     const seen = this.sheetSeen.get(chat.ref.key) ?? new Set<string>()
     const current = new Set(currentPaths)
     const resolve = (path: string): string => isAbsolute(path) ? path : join(chat.cwd as string, path)
+    const labels = new Map<string, string>()
+    for (const line of recent) {
+      const match = /^(\d{2}:\d{2}) ([^:]+): .*\[图片: ?([^\]（]+)/.exec(line)
+      if (match === null) continue
+      labels.set(resolve(match[3] as string), (match[1] as string) + ' ' + (match[2] as string))
+    }
     const paths: string[] = []
     for (const rawPath of currentPaths) {
       const path = resolve(rawPath)
@@ -2294,6 +2300,10 @@ export class Bridge {
     const blocks: ContentBlock[] = []
     const parts: Array<Record<string, unknown>> = []
     for (const path of paths.slice(0, 6)) {
+      const caption = current.has(path) || [...current].some(raw => resolve(raw) === path)
+        ? '当前消息图片'
+        : (labels.get(path) ?? '历史图片')
+      blocks.push({ type: 'text', text: '【图片】' + caption })
       const admitted = await this.admitImage(chat.cwd, path, 'context-image')
       for (const block of admitted.blocks) blocks.push(block)
       if (admitted.part !== undefined) parts.push(admitted.part)
