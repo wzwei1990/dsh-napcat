@@ -63,6 +63,7 @@ import { buildArchivePrompt, parseArchivePayload, type ArchivePayload } from './
 import { faceFor } from './faces.js'
 import { defaultMemeDirs, MemeLibrary, readMemeSettings } from './meme.js'
 import { localToBase64Url } from './media.js'
+import { buildImageSheet } from './image-sheet.js'
 import { decide, FRESH_SECONDS, HOT_WINDOW_MS, inQuietHours, maxPerHourOf, newChatState, parseQuietHours, pruneSentAt, scoreHeat, windowMsOf, type ChatProactiveState, type RecentMessage } from './proactive.js'
 import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_VIDEO_BYTES, base64UrlToBuffer, downloadToFile, downloadToFileStream, ensureInbox, fetchToBase64Url, imageMediaType, nameFromRef, pruneInbox } from './media.js'
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
@@ -202,6 +203,8 @@ export class Bridge {
   private readonly chats = new Map<string, ChatState>()
   /** 每个会话最近发过的视频（触发消息不带媒体时用来补解析）。 */
   private readonly recentVideos = new Map<string, Array<{ fileRef: string; at: number }>>()
+  /** 已进过上下文联系表的图片路径，避免连续几轮重复拼同一批图 */
+  private readonly sheetSeen = new Map<string, Set<string>>()
   /**
    * 统一解析缓存：B站 / 抖音 / QQ 视频共用同一份（一份解析结果，多处复用）。
    * key = 规范化 URL 或 fileRef；成功 30 分钟、失败 2 分钟负缓存，同 key 并发只解析一次。
@@ -1191,7 +1194,7 @@ export class Bridge {
         ? ''
         : '【最近的对话（优先从这里切入）】\n' + lastThree.join('\n') + '\n\n'
       // 最新消息是图片时，直接把那张图作为附件附上（不再指望模型主动 read_image）
-      const latestImage = await this.latestImageOf(recent, chat.cwd)
+      const latestImage = await this.contextImageAttachments(chat, recent, [])
       const imageNote = latestImage === undefined
         ? ''
         : '【当前话题就是这张图：已经随本轮消息附上】\n'
@@ -2188,7 +2191,8 @@ export class Bridge {
     if (sentId !== '') {
       chat.recentReplyIds = [...(chat.recentReplyIds ?? []), sentId].slice(-30)
     }
-    this.dispatch(chat, text, media.blocks, media.parts)
+    const contextImages = await this.contextImageAttachments(chat, await this.mem.readRecent(ref.key, 20), media.images)
+    this.dispatch(chat, text, contextImages?.blocks ?? media.blocks, contextImages?.parts ?? media.parts)
   }
 
   /** 写一行诊断到 <会话cwd>/napcat-inbox/_image-debug.log（出问题时能自查，用户随时可删）。 */
@@ -2265,6 +2269,41 @@ export class Bridge {
    * 最近几条里最新的一张已缓存图片 → 附件块。
    * 主动发言没有"当前消息"，只有记录里的路径；把图直接附上，模型就一定会看到。
    */
+  /** 上下文图片 -> 联系表附件；只带新图（当前消息引用的旧图除外）。 */
+  private async contextImageAttachments(chat: ChatState, recent: readonly string[], currentPaths: readonly string[]): Promise<{ blocks: ContentBlock[]; parts: Array<Record<string, unknown>> } | undefined> {
+    if (chat.cwd === undefined) return undefined
+    const seen = this.sheetSeen.get(chat.ref.key) ?? new Set<string>()
+    const current = new Set(currentPaths)
+    const paths: string[] = []
+    for (const path of currentPaths) if (existsSync(path) && !paths.includes(path)) paths.push(path)
+    for (const line of recent) {
+      const match = /\[图片: ?([^\]（]+)/.exec(line)
+      const path = match?.[1]?.trim()
+      if (path === undefined || path === '' || !existsSync(path)) continue
+      if (seen.has(path) && !current.has(path)) continue
+      if (!paths.includes(path)) paths.push(path)
+    }
+    if (paths.length === 0) return undefined
+    let imagePath = paths[0] as string
+    if (paths.length >= 2) {
+      const out = join(chat.cwd, 'napcat-inbox', 'sheet-' + Date.now().toString(36) + '.png')
+      try {
+        imagePath = await buildImageSheet(paths.slice(0, 9), out)
+      } catch {
+        imagePath = paths[0] as string
+      }
+    }
+    const admitted = await this.admitImage(chat.cwd, imagePath, 'context-sheet')
+    for (const path of paths) seen.add(path)
+    while (seen.size > 200) {
+      const first = seen.values().next().value
+      if (first === undefined) break
+      seen.delete(first)
+    }
+    this.sheetSeen.set(chat.ref.key, seen)
+    return { blocks: admitted.blocks, parts: admitted.part === undefined ? [] : [admitted.part] }
+  }
+
   private async latestImageOf(recent: readonly string[], cwd: string | undefined): Promise<{ blocks: ContentBlock[]; parts: Record<string, unknown>[] } | undefined> {
     const base = cwd ?? process.cwd()
     for (let index = recent.length - 1; index >= Math.max(0, recent.length - 5); index -= 1) {
@@ -2612,7 +2651,7 @@ export class Bridge {
     }
   }
 
-  private async resolveInboundMedia(msg: ObMessageEvent, chat: ChatState): Promise<{ notes: string[]; blocks: ContentBlock[]; parts: Array<Record<string, unknown>> }> {
+  private async resolveInboundMedia(msg: ObMessageEvent, chat: ChatState): Promise<{ notes: string[]; blocks: ContentBlock[]; parts: Array<Record<string, unknown>>; images: string[] }> {
     const media = segmentsOf(msg.message).filter(seg => seg.type === 'image' || seg.type === 'mface' || seg.type === 'file' || seg.type === 'video' || seg.type === 'record')
     // 引用回复：被引用的那条消息里的图/文件不在当前 segments 里，用 get_msg 取回来
     const replySeg = segmentsOf(msg.message).find(seg => seg.type === 'reply')
@@ -2631,7 +2670,7 @@ export class Bridge {
     }
     const blocks: ContentBlock[] = []
     const parts: Array<Record<string, unknown>> = []
-    if (media.length === 0) return { notes: [], blocks, parts }
+    if (media.length === 0) return { notes: [], blocks, parts, images: [] }
     let cwd = chat.cwd
     if (cwd === undefined) {
       cwd = await this.cwdFor(chat.ref)
@@ -2640,6 +2679,7 @@ export class Bridge {
     const inbox = await ensureInbox(cwd)
     this.debugLog(cwd, '收到媒体 segments=' + media.length)
     const notes: string[] = []
+    const imagePaths: string[] = []
     for (const seg of media) {
       const data = (seg.data ?? {}) as { file?: unknown }
       const fileRef = String(data.file ?? '')
@@ -2702,6 +2742,7 @@ export class Bridge {
           if (seenCount >= 2) facts.push('群里重复出现过（第 ' + String(seenCount + 1) + ' 次）')
           if (caption === '') facts.push('这条只有图、没配字')
           else facts.push('配的字：' + plainText.slice(0, 60))
+          imagePaths.push(saved.path)
           this.opts.log('info', '收到图片 → ' + saved.path + ' (' + Math.round(saved.bytes / 1024) + 'KB, 第' + String(seenCount + 1) + '次) ' + facts.join('；'))
           notes.push(
             '[图片: ' + saved.path + ']' + (attached ? '' : '（未登记为附件，仅路径）') +
@@ -2782,7 +2823,7 @@ export class Bridge {
         this.debugLog(cwd, '最近视频补解析异常: ' + describe(error))
       }
     }
-    return { notes, blocks, parts }
+    return { notes, blocks, parts, images: imagePaths }
   }
   // ── 会话装配 ───────────────────────────────────────────────────────────────
 
