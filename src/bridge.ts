@@ -61,7 +61,7 @@ import { ProviderRegistry } from './providers.js'
 import { ImageCache } from './imagecache.js'
 import { buildArchivePrompt, parseArchivePayload, type ArchivePayload } from './archive.js'
 import { faceFor } from './faces.js'
-import { defaultMemeDirs, MemeLibrary, readMemeSettings } from './meme.js'
+import { defaultMemeDirs, MemeLibrary, readMemeSettings, TAG_SYNONYMS } from './meme.js'
 import { localToBase64Url } from './media.js'
 import { decide, FRESH_SECONDS, HOT_WINDOW_MS, inQuietHours, maxPerHourOf, newChatState, parseQuietHours, pruneSentAt, scoreHeat, windowMsOf, type ChatProactiveState, type RecentMessage } from './proactive.js'
 import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_IMAGE_BYTES, DEFAULT_MAX_VIDEO_BYTES, base64UrlToBuffer, downloadToFile, downloadToFileStream, ensureInbox, fetchToBase64Url, imageMediaType, nameFromRef, pruneInbox } from './media.js'
@@ -4075,6 +4075,8 @@ export class Bridge {
   private noteExpressionUsed(query: string): void {
     const text = query.trim()
     if (text === '') return
+    // 用过的描述立刻失效，避免下一轮目录/提示还拿着同一个 caption 喂给模型。
+    this.memeCatalogCache = undefined
     if (this.recentMemeCaptions[0] === text) return
     this.recentMemeCaptions.unshift(text)
     while (this.recentMemeCaptions.length > 8) this.recentMemeCaptions.pop()
@@ -4090,6 +4092,7 @@ export class Bridge {
     // 只负责记录（最多存 50 条），实际用多少由 memeAvoidSet() 按图库大小自动决定
     this.recentMemeFiles.unshift(file)
     while (this.recentMemeFiles.length > 50) this.recentMemeFiles.pop()
+    this.memeCatalogCache = undefined
   }
 
   /** 启动时把图库解析结果打到 info，方便一眼确认"扫的哪个目录、有多少张"。 */
@@ -4135,27 +4138,30 @@ export class Bridge {
     }
   }
 
-  /** 表情库目录摘要（缓存 60 秒；新加的表情包到期自动出现在目录里）。 */
+  /** 表情库目录摘要（缓存 10 秒，发出表情即失效；新加的表情包到期自动出现在目录里）。 */
   private async memeCatalogText(): Promise<string> {
     const cached = this.memeCatalogCache
-    if (cached !== undefined && Date.now() - cached.at < 60_000) return cached.text
+    if (cached !== undefined && Date.now() - cached.at < 10_000) return cached.text
     if (!this.opts.config.memeEnabled) {
       this.memeCatalogCache = { text: '', at: Date.now() }
       return ''
     }
     try {
-      const catalog = await this.memeLib().catalog(3, new Set(this.recentMemeFiles))
+      // 这里只给模型分类/张数/感觉词，不再给具体 caption 示例：
+      // 以前固定给 3 条示例且缓存 60 秒，模型会一直照抄「笑到拍地，笑死了」这类示例 caption，
+      // 而 exact(caption) 会锁死同一张图 → 看起来永远只发那一两张。随机图应交给 resolveMeme 的候选随机。
+      const catalog = await this.memeLib().catalog(0)
       if (catalog.length === 0) {
         this.memeCatalogCache = { text: '', at: Date.now() }
         return ''
       }
       const total = catalog.reduce((sum, entry) => sum + entry.count, 0)
       const lines = catalog.slice(0, 14).map(entry =>
-        entry.tag + '(' + entry.count + ')' + (entry.samples.length > 0 ? '：' + entry.samples.join(' / ') : ''))
+        entry.tag + '(' + entry.count + ')' + ((TAG_SYNONYMS[entry.tag] ?? []).length > 0 ? '〔' + (TAG_SYNONYMS[entry.tag] ?? []).slice(0, 6).join('、') + '〕' : ''))
       const text = '【可用表情包（共 ' + total + ' 张，按分类）】' + lines.join('；')
-        + '\n想发时在回复里写 [表情: 描述]（贴近上面某分类的示例或某一类的意思）；拿不准就不发。'
-        + '\n这是图库里的**表情包图片**（不是用户发的图，两者无关）：只是调味，别每条都配；情绪到位、接梗、卖萌时才用。'
-        + '也可以先用 napcat_meme_search 查一下再写。'
+        + '\n想发时在回复里写 [表情: 描述]：优先写**此刻的情绪/动作短词**（如无语、累了、震惊、委屈、开心、摸鱼），插件会在匹配的图里**随机**挑一张；不要背固定句子，不要反复用同一个描述。'
+        + '\n只有确实想指定某一张图时，才先用 napcat_meme_search 查候选，把候选 caption 一字不改写进 [表情: 描述]；没查过就别照抄历史里的旧 caption。'
+        + '\n这是图库里的**表情包图片**（不是用户发的图）：只是调味，气氛真的到位、接梗/吐槽/卖萌时才用，不按固定频率发。'
       this.memeCatalogCache = { text, at: Date.now() }
       return text
     } catch (error) {

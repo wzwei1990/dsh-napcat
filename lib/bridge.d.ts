@@ -583,7 +583,7 @@ export declare class Bridge {
         count: number;
         samples: string[];
     }>>;
-    /** 表情库目录摘要（缓存 60 秒；新加的表情包到期自动出现在目录里）。 */
+    /** 表情库目录摘要（缓存 10 秒，发出表情即失效；新加的表情包到期自动出现在目录里）。 */
     private memeCatalogText;
     /** 懒加载表情库（优先配置目录，否则扫 DSH_HOME 下各 profile 里的 dsh-meme）。 */
     private memeLib;

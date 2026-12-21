@@ -162,6 +162,7 @@ export class MemeLibrary {
     samplesPerTag = 2,
     avoidFiles: ReadonlySet<string> = new Set(),
     random: () => number = Math.random,
+    avoidCaptions: ReadonlySet<string> = new Set(),
   ): Promise<Array<{ tag: string; count: number; samples: string[] }>> {
     const rows = await this.allRows()
     const byTag = new Map<string, { count: number; candidates: string[] }>()
@@ -171,7 +172,7 @@ export class MemeLibrary {
       entry.count += 1
       const caption = row.caption.trim()
       // 最近发过的图不再当示例，避免模型一直抄同几张
-      if (caption !== '' && !avoidFiles.has(row.path) && !entry.candidates.includes(caption)) {
+      if (caption !== '' && !avoidFiles.has(row.path) && !avoidCaptions.has(caption) && !entry.candidates.includes(caption)) {
         entry.candidates.push(caption.slice(0, 24))
       }
       byTag.set(tag, entry)
