@@ -18,7 +18,7 @@ import { buildHintBlock, looksLikeHelpRequest } from '../lib/gamewiki.js'
 import { bumpImageFreq, imageKey, loadImageFreq } from '../lib/imagefreq.js'
 import { DEFAULT_CARD, loadCard, parseCharacterCard, renderPersona, seedPersonaDir } from '../lib/persona.js'
 import { listCardsInDir, readCardInDir, validCardName, writeCardInDir } from '../lib/personacard.js'
-import { extractMediaLink, lyricPreview, neteaseSongId, parseOpenGraph, renderLinkBlock } from '../lib/links.js'
+import { extractInitialState, extractMediaLink, extractXhsNoteFromHtml, lyricPreview, neteaseSongId, parseOpenGraph, renderLinkBlock } from '../lib/links.js'
 import { ParseStore } from '../lib/parse-store.js'
 
 const config = {
@@ -1385,6 +1385,40 @@ test('extractMediaLink 认小红书 / 网易云，不误认 B 站和普通链接
   assert.equal(extractMediaLink('https://example.com/a'), undefined)
 })
 
+test('extractMediaLink 保留小红书完整长链接（不把 xsec_token 截掉）', () => {
+  const url = 'https://www.xiaohongshu.com/discovery/item/6b251556000000000401e0ad?app_platform=android&ignoreEngage=true&app_version=9.59.3&share_from_user_hidden=true&xsec_source=app_share&type=video&xsec_token=CBZorz5Z6nLnRmKCOD7noU-5gUbi_zKJJSMl7pGFtQjCA%3D&author_share=1&commentAnchorType=1&commentFeaturesOpt=0&xhsshare=QQ&shareRedId=N0w7MElINU82NzUyOTgwNjY0OTc8Oj0_&apptime=1797833275&share_id=2611750f3a0840cb9a19a88f2538b6ec&share_channel=qq&track_code=14ChHSAPKY9'
+  const link = extractMediaLink('看看 ' + url + ' 太吓人')
+  assert.equal(link.url, url)
+  assert.ok(link.url.includes('track_code=14ChHSAPKY9'))
+})
+
+test('小红书 SSR：解析 __INITIAL_STATE__，容忍裸 undefined/NaN 并保留字符串里的 undefined', () => {
+  const state = `{"noteData":{"data":{"noteData":{"noteId":"abc123","type":"video","title":"也门21岁男子火山口攀爬时不幸坠亡","desc":"从约40米高处落入硫磺湖 #热点新闻事件[话题]# #火山[话题]#","user":{"nickName":"橙柿互动"},"tagList":[{"name":"热点新闻事件"},{"name":"火山"}],"flags":{"x":undefined,"y":NaN,"raw":"undefined 保留"}}}}}`
+  const html = `<html><body><title>小红书</title><script>window.__INITIAL_STATE__=${state};</script></body></html>`
+  const parsed = extractInitialState(html)
+  assert.ok(parsed && typeof parsed === 'object')
+  assert.equal(parsed.noteData.data.noteData.flags.raw, 'undefined 保留')
+  assert.equal(parsed.noteData.data.noteData.flags.x, null)
+  assert.equal(parsed.noteData.data.noteData.flags.y, null)
+  const note = extractXhsNoteFromHtml(html, 'abc123')
+  assert.equal(note.title, '也门21岁男子火山口攀爬时不幸坠亡')
+  assert.equal(note.author, '橙柿互动')
+  assert.equal(note.noteType, '视频')
+  assert.deepEqual(note.tags, ['热点新闻事件', '火山'])
+  assert.equal(note.desc, '从约40米高处落入硫磺湖')
+})
+
+test('小红书 SSR：兼容桌面端 noteDetailMap 结构', () => {
+  const state = { note: { noteDetailMap: { xyz789: { note: { noteId: 'xyz789', type: 'normal', title: '周末花海', desc: '城郊有个花海', user: { nickName: '小花' }, tagList: [{ name: '周末' }] } } } } }
+  const html = `<script>window.__INITIAL_STATE__ = ${JSON.stringify(state)}
+</script>`
+  const note = extractXhsNoteFromHtml(html, 'xyz789')
+  assert.equal(note.title, '周末花海')
+  assert.equal(note.noteType, '图文')
+  assert.equal(note.author, '小花')
+  assert.deepEqual(note.tags, ['周末'])
+})
+
 test('parseOpenGraph 兼容属性顺序并解码实体', () => {
   const html = [
     '<meta property="og:title" content="标题 &amp; 副标题">',
@@ -1414,6 +1448,10 @@ test('renderLinkBlock 给出事实与"不要播报"的约束', () => {
   assert.ok(xhs.includes('小红书'))
   assert.ok(xhs.includes('周末去哪玩'))
   assert.ok(xhs.includes('不要播报'))
+  const rich = renderLinkBlock({ kind: 'xhs', url: 'https://x', title: '标题', author: '作者', noteType: '视频', desc: '概要', tags: ['火山', '新闻'] })
+  assert.ok(rich.includes('作者：作者'))
+  assert.ok(rich.includes('形式：视频'))
+  assert.ok(rich.includes('话题：火山 / 新闻'))
 
   const music = renderLinkBlock({ kind: 'netease', url: 'https://y', title: '晴天', author: '周杰伦', desc: '叶惠美', extra: '故事的小黄花' })
   assert.ok(music.includes('晴天'))
