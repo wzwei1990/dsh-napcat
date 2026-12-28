@@ -388,8 +388,9 @@ export declare class Bridge {
     private ensureChat;
     private createChat;
     /**
-     * 把会话挂进工作区：宿主要求 **工作区路径必须等于会话 cwd**，所以每个聊天目录本身就是
-     * 一个工作区（一群一格 / 一人一格）。照 dsh-onebot：resolveByPath → create(path,title) → attachSession。
+     * 把会话挂进工作区：每个聊天目录本身就是一个工作区（一群一格 / 一人一格）。
+     * DSH 0.3 要求工作区路径等于会话 cwd；0.4 起成员归属不再依赖目录，但仍让会话落在
+     * 工作区默认环境的主目录（resolveByPath → create(path,title) → attachSession）。
      */
     /** 该会话是否已被归档（归档门禁会把每一轮判成 blocked，所以要换新会话）。 */
     private isArchived;

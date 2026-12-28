@@ -2995,8 +2995,9 @@ export class Bridge {
   }
 
   /**
-   * 把会话挂进工作区：宿主要求 **工作区路径必须等于会话 cwd**，所以每个聊天目录本身就是
-   * 一个工作区（一群一格 / 一人一格）。照 dsh-onebot：resolveByPath → create(path,title) → attachSession。
+   * 把会话挂进工作区：每个聊天目录本身就是一个工作区（一群一格 / 一人一格）。
+   * DSH 0.3 要求工作区路径等于会话 cwd；0.4 起成员归属不再依赖目录，但仍让会话落在
+   * 工作区默认环境的主目录（resolveByPath → create(path,title) → attachSession）。
    */
   /** 该会话是否已被归档（归档门禁会把每一轮判成 blocked，所以要换新会话）。 */
   private isArchived(sessionId: string): boolean {
@@ -3201,8 +3202,9 @@ export class Bridge {
     try {
       const registry = (this.opts.ctx as unknown as {
         workspaceRegistry?: {
-          resolveByPath?(path: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> } | undefined>
-          create?(path: string, title?: string): Promise<{ path?: string; attachSession?(id: string): Promise<void> }>
+          environments?: { mainDirectory?(id: string): string }
+          resolveByPath?(path: string): Promise<{ path?: string; defaultEnvironmentId?: string; attachSession?(id: string): Promise<void> } | undefined>
+          create?(path: string, title?: string): Promise<{ path?: string; defaultEnvironmentId?: string; attachSession?(id: string): Promise<void> }>
         }
       }).workspaceRegistry
       if (registry === undefined) {
@@ -3219,7 +3221,17 @@ export class Bridge {
         return
       }
       await workspace.attachSession(String(sessionId))
-      this.opts.log('info', '会话已挂到分组: ' + String(workspace.path ?? cwd))
+      let directory = cwd
+      if (typeof workspace.path === 'string' && workspace.path !== '') {
+        directory = workspace.path
+      } else if (typeof workspace.defaultEnvironmentId === 'string' && workspace.defaultEnvironmentId !== '') {
+        // DSH 0.4：Workspace.path 移除，目录从默认环境的主目录读取。
+        try {
+          const viaEnvironment = registry.environments?.mainDirectory?.(workspace.defaultEnvironmentId)
+          if (typeof viaEnvironment === 'string' && viaEnvironment !== '') directory = viaEnvironment
+        } catch { /* 环境记录不可读时退回 cwd */ }
+      }
+      this.opts.log('info', '会话已挂到分组: ' + directory)
     } catch (error) {
       this.opts.log('warn', '挂工作区失败: ' + describe(error))
     }
