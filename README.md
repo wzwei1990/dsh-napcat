@@ -32,7 +32,7 @@ QQ 用户 <──回复──── NapCat <──动作(WS)────┘   �
 | 文件（收） | 私聊三级兜底：`get_private_file_url` → `get_file` 的 base64 → `get_file` 的 http url；远端 NapCat 只给本机路径时给出明确原因 |
 | 群文件（收） | 工具按需拉取：`napcat_list_group_files` / `napcat_fetch_group_file`，支持**模糊文件名**（用户只记得一部分也能匹配） |
 | 引用消息 | 引用一条带图/文件的消息 @机器人，会通过 `get_msg` 取回被引用消息里的媒体 |
-| 图片 / 文件（发） | `napcat_send_image`（本地路径或 URL，自动 base64，NapCat 在远端也能发）/ `napcat_send_file`（`file` 段，失败退回 `upload_*_file`） |
+| 图片 / 视频 / 文件（发） | `napcat_send_image`（本地路径或 URL，自动 base64，NapCat 在远端也能发）/ `napcat_send_video`（NapCat 走 base64；go-cqhttp/qq-protocol 走临时 HTTP 地址 + `video` 段）/ `napcat_send_file`（仅 NapCat：`file` 段，失败退回 `upload_*_file`；gocq 后端会明确报错，因为 go-cqhttp 没实现 `file` 段且 `upload_*_file` 只收容器内本地路径） |
 | 稳定性 | 复用宿主已存在的 agent；同一会话装配串行化；会话文件丢失（ENOENT）自愈并重投；归档过的会话改用 `-rN` 新会话（不擅自解除归档） |
 | 审批 | QQ 侧无人可点「同意」，自动把该 agent 审批策略设为 `never`（GUI 里显示 `Custom` 属预期） |
 | 诊断 | `<会话cwd>/napcat-inbox/_image-debug.log` 逐步记录收图（可随时删）；默认日志每消息仅两行 |
@@ -465,6 +465,7 @@ dsh plugin --profile web add /path/to/dsh-napcat
 | `replyAsQuote` | `false` | 回复时是否引用原消息 |
 | `enabled` | `true` | 总开关：关掉不连 NapCat、不处理消息、不发送 |
 | `dryRun` | `false` | 只读模式：不向 QQ 发送任何消息（本地测试用，避免与线上双发） |
+| `mediaHost` | `''` | go-cqhttp/qq-protocol 发视频时，本插件临时 HTTP 媒体服务对外通告的主机（IP/容器名）；留空=自动取本机内网 IPv4 |
 | `memeEnabled` | `true` | 把 `[表情:描述]` 解析成 dsh-meme 图库里的图并发送 |
 | `memeLooseFallback` | `false` | 描述/情绪都匹配不上时是否仍随机发图（默认关，避免不贴题） |
 | `memeRecentLimit` | `-1` | 表情避重窗口：`-1`=自动（约图库一半、上限 50）；`0`=不避重；正数=固定张数 |
@@ -518,7 +519,8 @@ dsh plugin --profile web add /path/to/dsh-napcat
 | `napcat_send_message` | 主动发文本（`private:123` / `group:456`，超长自动分段） |
 | `napcat_list_targets` | 列好友与群，确定 `chat_id` |
 | `napcat_send_image` | 发图片（本地路径或 URL；自动 base64） |
-| `napcat_send_file` | 发文件（`file` 段 → 退回 `upload_*_file`） |
+| `napcat_send_video` | 发视频（本地路径；NapCat 走 base64，go-cqhttp/qq-protocol 走临时 HTTP 地址 + `video` 段） |
+| `napcat_send_file` | 发文件（仅 NapCat：`file` 段 → 退回 `upload_*_file`；go-cqhttp/qq-protocol 不支持，会明确报错） |
 | `napcat_list_group_files` | 列群文件（`get_group_root_files` / `get_group_files_by_folder`，可按关键字过滤） |
 | `napcat_fetch_group_file` | 下载群文件（**模糊文件名**；多个同分返回候选清单） |
 | `napcat_memory_space` | 把本群 mnemon 记忆空间 id 登记给插件（插件缓存后自动带入上下文） |

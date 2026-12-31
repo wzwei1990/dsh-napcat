@@ -89,5 +89,9 @@ export interface ToolDeps {
         enabled: boolean;
         ttsVoice: string;
     };
+    /** 当前生效的 OneBot 后端 id：napcat / gocq。 */
+    activeBackend?: () => string;
+    /** go-cqhttp 发视频时，临时 HTTP 媒体服务对外通告的主机（留空自动取本机内网 IPv4）。 */
+    mediaHost?: () => string;
 }
 export declare function registerTools(ctx: Context, conn: OneBotConnection, log: (level: LogLevel, message: string) => void, deps?: ToolDeps): void;

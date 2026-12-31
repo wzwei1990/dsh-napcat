@@ -6,7 +6,17 @@ import type { ProviderRegistry } from './providers.js'
 import type { SubscriptionStore, FeedType } from './subscriptions.js'
 
 import type { LogLevel, OneBotConnection } from './onebot.js'
-import { DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_IMAGE_BYTES, downloadToFile, ensureTempDir, localToBase64Url, sourceToBase64Url } from './media.js'
+import {
+  DEFAULT_MAX_FILE_BYTES,
+  DEFAULT_MAX_IMAGE_BYTES,
+  DEFAULT_MAX_VIDEO_BYTES,
+  GOCQ_MAX_VIDEO_BYTES,
+  downloadToFile,
+  ensureTempDir,
+  localToBase64Url,
+  sourceToBase64Url,
+  startTempFileServer,
+} from './media.js'
 import { readFile } from 'node:fs/promises'
 import { rankByFileName } from './text.js'
 import { splitText } from './text.js'
@@ -85,6 +95,10 @@ export interface ToolDeps {
   }
   /** QQ 语音设置（napcat_send_voice） */
   voice?: { enabled: boolean; ttsVoice: string }
+  /** 当前生效的 OneBot 后端 id：napcat / gocq。 */
+  activeBackend?: () => string
+  /** go-cqhttp 发视频时，临时 HTTP 媒体服务对外通告的主机（留空自动取本机内网 IPv4）。 */
+  mediaHost?: () => string
 }
 
 export function registerTools(
@@ -97,6 +111,7 @@ export function registerTools(
   const keyForSession = deps.keyForSession
   const maxImageBytes = deps.maxImageBytes ?? DEFAULT_MAX_IMAGE_BYTES
   const maxFileBytes = deps.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
+  const isGocqBackend = (): boolean => (deps.activeBackend?.() ?? 'napcat') === 'gocq'
 
   /** 解析目标会话：显式 chat_id 优先，否则用当前 agent 的会话。 */
   const resolveChat = (explicit: unknown, exec: unknown): { kind: 'private' | 'group'; id: string } => {
@@ -113,12 +128,13 @@ export function registerTools(
   const sendSegments = async (
     target: { kind: 'private' | 'group'; id: string },
     message: Array<Record<string, unknown>>,
+    timeoutMs?: number,
   ): Promise<string | undefined> => {
     const result = await conn.call<{ message_id?: number | string }>('send_msg', {
       message_type: target.kind,
       ...(target.kind === 'group' ? { group_id: target.id } : { user_id: target.id }),
       message,
-    })
+    }, timeoutMs)
     return result?.message_id === undefined ? undefined : String(result.message_id)
   }
   ctx.tools.register(defineTool({
@@ -304,6 +320,9 @@ export function registerTools(
     execute: async (args, exec) => {
       const input = args as { path: string; chat_id?: string; name?: string }
       const target = resolveChat(input.chat_id, exec)
+      if (isGocqBackend()) {
+        throw new Error('当前是 go-cqhttp/qq-protocol 后端：它没有实现 OneBot 的 file 消息段，也不认 base64:// 上传文件（会把 [CQ:file,...] 原样当文本发出去）。视频请改用 napcat_send_video；其他文件需要放到 qq-protocol 容器可读的本地路径。')
+      }
       const file = await localToBase64Url(input.path, maxFileBytes)
       const displayName = typeof input.name === 'string' && input.name.trim() !== '' ? input.name.trim() : file.name
       const errors: string[] = []
@@ -328,6 +347,82 @@ export function registerTools(
         errors.push('上传接口失败: ' + (error instanceof Error ? error.message : String(error)))
       }
       throw new Error('发送文件失败：' + errors.join('；') + '（NapCat 远端时文件消息支持有限，可先试发图片或将文件放到公共可访问 URL）')
+    },
+  }))
+
+  /** go-cqhttp/qq-protocol 把 video 段降级成原始 CQ 码文本时（转换失败），返回给用户的是一段 [CQ:video,...] 文本。 */
+  const containsRawVideoCqEcho = (value: unknown, url: string): boolean => {
+    const needle = '[CQ:video,file=' + url
+    if (typeof value === 'string') return value.includes(needle)
+    if (Array.isArray(value)) return value.some(item => containsRawVideoCqEcho(item, url))
+    if (value !== null && typeof value === 'object') {
+      return Object.values(value as Record<string, unknown>).some(item => containsRawVideoCqEcho(item, url))
+    }
+    return false
+  }
+
+  ctx.tools.register(defineTool({
+    name: 'napcat_send_video',
+    description: '给 QQ 会话发一条视频消息（本地视频绝对路径）。NapCat 后端走 base64；go-cqhttp/qq-protocol 后端自动起临时 HTTP 地址并走 video 消息段。省略 chat_id 时发到当前会话。',
+    parameters: {
+      path: { type: 'string', required: true, description: '本地视频文件绝对路径（如 mp4）' },
+      chat_id: { type: 'string', description: '目标会话：private:<QQ号> 或 group:<群号>；省略=当前会话' },
+    },
+    output: textOutput(),
+    isConcurrencySafe: () => true,
+    execute: async (args, exec) => {
+      const input = args as { path: string; chat_id?: string }
+      if (typeof input.path !== 'string' || input.path.trim() === '') throw new Error('path 不能为空')
+      const target = resolveChat(input.chat_id, exec)
+      if (!isGocqBackend()) {
+        const file = await localToBase64Url(input.path, DEFAULT_MAX_VIDEO_BYTES)
+        const id = await sendSegments(target, [{ type: 'video', data: { file: file.url } }])
+        log('info', '工具发视频（base64）' + String(target.id) + ' (' + Math.round(file.bytes / 1024) + 'KB)')
+        return '已发送视频 ' + file.name + '（' + Math.round(file.bytes / 1024) + 'KB）' + (id === undefined ? '' : '，message_id: ' + id)
+      }
+      const server = await startTempFileServer(input.path, {
+        host: deps.mediaHost?.(),
+        maxBytes: GOCQ_MAX_VIDEO_BYTES,
+      })
+      let sent = false
+      try {
+        let id: string | undefined
+        try {
+          id = await sendSegments(target, [{ type: 'video', data: { file: server.url } }], 180_000)
+        } catch (error) {
+          const reason = error instanceof Error ? error.message : String(error)
+          throw new Error('go-cqhttp/qq-protocol 发送视频失败: ' + reason + '（多半是 qq-protocol 端拉取/抽封面/转码/上传视频失败，或临时地址不可达；看 qq-protocol 日志里的「视频上传失败」那条，也可设置 mediaHost 指定回调主机）')
+        }
+        sent = true
+        // qq-protocol 的转换失败不会报错，而是把 [CQ:video,file=...] 当文本发出去；
+        // 用 get_msg 回读一次，发现是原文 CQ 码就明确报错（get_msg 不可用时不阻断）。
+        if (id !== undefined) {
+          try {
+            const numericId = Number(id)
+            const got = await conn.call<{ message?: unknown }>(
+              'get_msg',
+              Number.isFinite(numericId) ? { message_id: numericId } : { message_id: id },
+              8_000,
+            )
+            if (containsRawVideoCqEcho(got?.message, server.url)) {
+              throw new Error('go-cqhttp/qq-protocol 没把视频段当视频：它把原始 CQ 码当文本发出去了。多半是 qq-protocol 拉不到临时视频地址（检查 mediaHost 设置/容器网络互通）或 ffmpeg 抽封面/转码失败，可看 qq-protocol 日志')
+            }
+          } catch (error) {
+            if (error instanceof Error && error.message.startsWith('go-cqhttp/qq-protocol 没把视频段')) throw error
+            // get_msg 不支持/查不到时无法回读校验，按发送成功处理
+          }
+        }
+        log('info', '工具发视频（go-cqhttp video 段）' + String(target.id) + ' (' + Math.round(server.bytes / 1024) + 'KB) → ' + server.url)
+        return '已发送视频 ' + server.fileName + '（' + Math.round(server.bytes / 1024) + 'KB）' + (id === undefined ? '' : '，message_id: ' + id)
+      } finally {
+        if (sent) {
+          await server.close()
+        } else {
+          // 发送超时/失败时多留一会儿，qq-protocol 可能还在拉视频；之后再自动关
+          const timer = setTimeout(() => { void server.close() }, 15_000)
+          timer.unref()
+        }
+      }
     },
   }))
   // ── 群文件 ────────────────────────────────────────────────────────────────

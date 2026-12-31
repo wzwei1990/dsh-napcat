@@ -124,6 +124,8 @@ export function apply(ctx: Context, rawConfig: ConfigShape): void {
       enabled: config.voiceEnabled,
       ttsVoice: config.voiceTtsVoice,
     },
+    activeBackend: () => backendOf(config).id,
+    mediaHost: () => config.mediaHost,
     keyForSession: sessionId => bridge.keyForSession(sessionId),
     allowedGroups: () => config.groupAllowFrom,
     rememberSpace: (chatKey, spaceId) => bridge.saveMemorySpace(chatKey, spaceId),

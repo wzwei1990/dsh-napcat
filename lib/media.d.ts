@@ -3,6 +3,27 @@ export declare const DEFAULT_MAX_IMAGE_BYTES: number;
 export declare const DEFAULT_MAX_FILE_BYTES: number;
 /** 视频单独给更大的上限：群里的短视频十几 MB 很常见，按 20MB 卡会直接丢。 */
 export declare const DEFAULT_MAX_VIDEO_BYTES: number;
+/** go-cqhttp/qq-protocol 的 video 段硬上限是 100MB（>= 该值会被直接拒绝）。 */
+export declare const GOCQ_MAX_VIDEO_BYTES: number;
+/** 本机所有非回环 IPv4（用于给同网段容器挑一个可访问的回调地址）。 */
+export declare function lanIPv4List(): string[];
+/** 选择给 go-cqhttp 拉取媒体用的主机：优先显式配置，否则取本机内网 IPv4。 */
+export declare function pickMediaHost(override?: string): string;
+export interface TempFileServer {
+    /** 给 go-cqhttp 的 video 段用的 URL（带随机路径，只有本次发送期间存在）。 */
+    url: string;
+    fileName: string;
+    bytes: number;
+    close(): Promise<void>;
+}
+/**
+ * 起一个临时 HTTP 服务，把单个本地视频暴露给同网段的 Go 协议端（go-cqhttp/qq-protocol）。
+ * 只监听随机路径 `/media/<token>/<name>`，发送结束后调用 close()。
+ */
+export declare function startTempFileServer(filePath: string, opts?: {
+    host?: string;
+    maxBytes?: number;
+}): Promise<TempFileServer>;
 export declare function isHttpUrl(text: string): boolean;
 /** 把任意名字洗成安全的单段文件名。 */
 export declare function safeName(name: string, fallback: string): string;

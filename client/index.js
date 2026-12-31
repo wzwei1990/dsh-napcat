@@ -72,6 +72,7 @@ if (moduleLoader !== undefined && moduleLoader !== null) {
         { key: 'memeMinGap', label: '表情包最小间隔（几条文字后才可再发；0=不限制）', kind: 'number' },
         { section: '图片与媒体' },
         { key: 'outboundImageMaxBytes', label: '单张待发送图片上限（字节，默认 8MB）', kind: 'number' },
+        { key: 'mediaHost', label: 'go-cqhttp 发视频用的回调主机（本插件临时媒体地址对外用的 IP/容器名；留空=自动取本机内网 IPv4）', kind: 'text' },
         { key: 'imageCache', label: '群聊图片缓存（存表情包/分享图，便于以后回看）', kind: 'select', options: [['off', 'off：只存叫到机器人时的图'], ['all', 'all：群里的图也存（带配额）']] },
         { key: 'imageCacheMaxBytes', label: '单张图片缓存上限（字节）', kind: 'number' },
         { key: 'imageCacheDailyCap', label: '每个聊天每天最多缓存张数', kind: 'number' },

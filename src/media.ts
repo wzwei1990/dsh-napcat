@@ -1,13 +1,178 @@
 /** 媒体收发：本地文件 ↔ base64、URL 下载、收件目录。NapCat 在远端时一律用 base64。 */
 
+import { randomBytes } from 'node:crypto'
+import { createReadStream } from 'node:fs'
 import { mkdir, open, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { basename, join } from 'node:path'
+import { createServer } from 'node:http'
+import { networkInterfaces, tmpdir } from 'node:os'
+import { basename, extname, join } from 'node:path'
 
 export const DEFAULT_MAX_IMAGE_BYTES = 10 * 1024 * 1024
 export const DEFAULT_MAX_FILE_BYTES = 20 * 1024 * 1024
 /** 视频单独给更大的上限：群里的短视频十几 MB 很常见，按 20MB 卡会直接丢。 */
 export const DEFAULT_MAX_VIDEO_BYTES = 120 * 1024 * 1024
+/** go-cqhttp/qq-protocol 的 video 段硬上限是 100MB（>= 该值会被直接拒绝）。 */
+export const GOCQ_MAX_VIDEO_BYTES = 100 * 1024 * 1024
+
+/** 本机所有非回环 IPv4（用于给同网段容器挑一个可访问的回调地址）。 */
+export function lanIPv4List(): string[] {
+  const result: string[] = []
+  for (const entries of Object.values(networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      const family = entry.family as unknown
+      if ((family === 'IPv4' || family === 4) && !entry.internal) result.push(entry.address)
+    }
+  }
+  return [...new Set(result)]
+}
+
+/** 选择给 go-cqhttp 拉取媒体用的主机：优先显式配置，否则取本机内网 IPv4。 */
+export function pickMediaHost(override?: string): string {
+  const raw = (override ?? '').trim()
+  if (raw !== '') {
+    if (/^https?:\/\//i.test(raw)) {
+      try {
+        return new URL(raw).hostname
+      } catch {
+        return raw
+      }
+    }
+    return raw.replace(/\/+$/, '')
+  }
+  const candidates = lanIPv4List().filter(ip => !ip.startsWith('169.254.'))
+  const privateOne = candidates.find(ip => ip.startsWith('10.') || ip.startsWith('172.') || ip.startsWith('192.168.'))
+  return privateOne ?? candidates[0] ?? '127.0.0.1'
+}
+
+const VIDEO_MIME: Record<string, string> = {
+  '.mp4': 'video/mp4',
+  '.m4v': 'video/mp4',
+  '.mov': 'video/quicktime',
+  '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
+  '.flv': 'video/x-flv',
+  '.avi': 'video/x-msvideo',
+}
+
+export interface TempFileServer {
+  /** 给 go-cqhttp 的 video 段用的 URL（带随机路径，只有本次发送期间存在）。 */
+  url: string
+  fileName: string
+  bytes: number
+  close(): Promise<void>
+}
+
+/**
+ * 起一个临时 HTTP 服务，把单个本地视频暴露给同网段的 Go 协议端（go-cqhttp/qq-protocol）。
+ * 只监听随机路径 `/media/<token>/<name>`，发送结束后调用 close()。
+ */
+export async function startTempFileServer(
+  filePath: string,
+  opts: { host?: string; maxBytes?: number } = {},
+): Promise<TempFileServer> {
+  const info = await stat(filePath)
+  if (!info.isFile()) throw new Error('不是文件: ' + filePath)
+  const maxBytes = opts.maxBytes ?? GOCQ_MAX_VIDEO_BYTES
+  if (info.size === 0) throw new Error('文件是空的: ' + filePath)
+  if (info.size > maxBytes) {
+    throw new Error('视频超过上限 ' + Math.round(maxBytes / 1024 / 1024) + 'MB（实际 ' + Math.round(info.size / 1024) + 'KB）: ' + filePath)
+  }
+  const fileName = safeName(basename(filePath), 'video.mp4')
+  const token = randomBytes(12).toString('hex')
+  const pathname = '/media/' + token + '/' + encodeURIComponent(fileName)
+  const mime = VIDEO_MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
+  const server = createServer((req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? '/', 'http://127.0.0.1')
+      if (reqUrl.pathname !== pathname) {
+        res.writeHead(404, { 'Content-Type': 'text/plain' })
+        res.end('not found')
+        return
+      }
+      if (req.method !== 'GET' && req.method !== 'HEAD') {
+        res.writeHead(405, { 'Content-Type': 'text/plain' })
+        res.end('method not allowed')
+        return
+      }
+      const rangeHeader = req.headers.range
+      if (typeof rangeHeader === 'string' && rangeHeader.startsWith('bytes=')) {
+        const [startRaw, endRaw] = rangeHeader.slice(6).split('-')
+        let start = Number(startRaw)
+        let end = endRaw === undefined || endRaw === '' ? info.size - 1 : Number(endRaw)
+        if (!Number.isFinite(start) || start < 0) start = 0
+        if (!Number.isFinite(end) || end >= info.size) end = info.size - 1
+        if (start > end) {
+          res.writeHead(416, { 'Content-Range': 'bytes */' + String(info.size) })
+          res.end()
+          return
+        }
+        res.writeHead(206, {
+          'Content-Type': mime,
+          'Content-Length': String(end - start + 1),
+          'Content-Range': 'bytes ' + String(start) + '-' + String(end) + '/' + String(info.size),
+          'Accept-Ranges': 'bytes',
+        })
+        if (req.method === 'HEAD') {
+          res.end()
+          return
+        }
+        createReadStream(filePath, { start, end }).pipe(res)
+        return
+      }
+      res.writeHead(200, {
+        'Content-Type': mime,
+        'Content-Length': String(info.size),
+        'Accept-Ranges': 'bytes',
+      })
+      if (req.method === 'HEAD') {
+        res.end()
+        return
+      }
+      createReadStream(filePath).pipe(res)
+    } catch {
+      try {
+        res.writeHead(500)
+        res.end()
+      } catch {
+        // 连接已经断了，忽略
+      }
+    }
+  })
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(0, '0.0.0.0', () => {
+      server.off('error', reject)
+      resolve()
+    })
+  })
+  const address = server.address()
+  const port = typeof address === 'object' && address !== null ? address.port : 0
+  const host = pickMediaHost(opts.host).replace(/^\[|\]$/g, '')
+  const hostForUrl = host.includes(':') ? '[' + host + ']' : host
+  const url = 'http://' + hostForUrl + ':' + String(port) + pathname
+  let closed = false
+  const close = async (): Promise<void> => {
+    if (closed) return
+    closed = true
+    await new Promise<void>(resolve => {
+      const timer = setTimeout(() => {
+        try {
+          server.closeAllConnections?.()
+        } catch {
+          // ignore
+        }
+        resolve()
+      }, 1500)
+      timer.unref()
+      server.close(() => {
+        clearTimeout(timer)
+        resolve()
+      })
+      server.closeIdleConnections?.()
+    })
+  }
+  return { url, fileName, bytes: info.size, close }
+}
 
 export function isHttpUrl(text: string): boolean {
   return /^https?:\/\//i.test(text)

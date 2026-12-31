@@ -85,6 +85,8 @@ export interface Config {
     memeLooseFallback: boolean;
     memeNudgeAfter: number;
     outboundImageMaxBytes: number;
+    /** go-cqhttp/qq-protocol 发视频时临时 HTTP 媒体服务对外通告的主机（IP/主机名）；留空自动取本机内网 IPv4。 */
+    mediaHost: string;
     /** forward 模式连续失败多少次后放弃重连（0=无限）。 */
     reconnectMaxAttempts: number;
     /** QQ 会话挂载的工作区；留空=宿主进程 cwd。 */

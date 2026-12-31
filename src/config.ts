@@ -90,6 +90,8 @@ export interface Config {
   memeLooseFallback: boolean
   memeNudgeAfter: number
   outboundImageMaxBytes: number
+  /** go-cqhttp/qq-protocol 发视频时临时 HTTP 媒体服务对外通告的主机（IP/主机名）；留空自动取本机内网 IPv4。 */
+  mediaHost: string
   /** forward 模式连续失败多少次后放弃重连（0=无限）。 */
   reconnectMaxAttempts: number
   /** QQ 会话挂载的工作区；留空=宿主进程 cwd。 */
@@ -266,6 +268,7 @@ export const Config: Z<Config> = z.object({
   memeRecentLimit: z.number().default(-1).description('表情避重窗口：-1=按图库大小自动（约一半），0=不避重，正数=固定张数').volatile(),
   memeDirs: z.string().default('').description('表情库目录（分号/逗号分隔）；留空=自动扫描 DSH_HOME 下 dsh-meme 的 memes 目录').volatile(),
   outboundImageMaxBytes: z.natural().default(8388608).description('单张待发送图片的大小上限（字节，默认 8MB）').volatile(),
+  mediaHost: z.string().default('').description('go-cqhttp/qq-protocol 发视频时：本插件临时 HTTP 媒体服务对外通告的主机（IP/容器名；留空=自动取本机内网 IPv4）').volatile(),
   sendIntervalMs: z.number().default(500)
     .description('分段消息之间的间隔（毫秒），避免 QQ 风控连发；0=不限').volatile(),
   queueMode: z.union([z.const('merge'), z.const('insert'), z.const('hybrid')]).default('hybrid')
@@ -409,6 +412,7 @@ export const DEFAULTS: Config = {
   memeLooseFallback: false,
   memeNudgeAfter: 2,
   outboundImageMaxBytes: 8388608,
+  mediaHost: '',
   reconnectMaxAttempts: 0,
   workspacePath: '',
   perChatWorkspace: true,
